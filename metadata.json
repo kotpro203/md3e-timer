@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "kotpro203"
+            }
+        ],
+        "Category": "Date and Time",
+        "Description": "Material 3 Expressive timer, alarm, and stopwatch widget for KDE Plasma 6",
+        "Icon": "clock",
+        "Id": "m3expressiveclock",
+        "License": "GPL-3.0-or-later",
+        "Name": "M3 Expressive Clock",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

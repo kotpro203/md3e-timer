@@ -1,0 +1,69 @@
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import vm from "node:vm"
+
+const src = fs.readFileSync(new URL("../contents/ui/clock_logic.js", import.meta.url), "utf8")
+    .replace(/^\.pragma library\s*\n/, "")
+const ctx = {}
+vm.runInNewContext(src, ctx)
+
+assert.equal(ctx.formatTimer(0), "00:00")
+assert.equal(ctx.formatTimer(100), "00:01")
+assert.equal(ctx.formatTimer(65000), "01:05")
+assert.equal(ctx.formatTimer(3661000), "01:01:01")
+
+assert.equal(ctx.formatStopwatch(0), "00:00.00")
+assert.equal(ctx.formatStopwatch(61234), "01:01.23")
+assert.equal(ctx.formatStopwatch(3661990), "1:01:01.99")
+
+assert.equal(ctx.formatHM(7, 5), "07:05")
+assert.equal(ctx.formatHM(-1, 65), "23:05")
+assert.equal(ctx.adjustDuration(5000, -10000), 0)
+assert.equal(ctx.adjustDuration(ctx.MAX_TIMER_MS, 60000), ctx.MAX_TIMER_MS)
+assert.equal(ctx.adjustDuration(NaN, 1000), 0)
+
+assert.equal(ctx.parseTimerInput("10"), 600000)
+assert.equal(ctx.parseTimerInput("0.0001"), 1000)
+assert.equal(ctx.parseTimerInput("1:30"), 90000)
+assert.equal(ctx.parseTimerInput("1:02:03"), 3723000)
+assert.equal(ctx.parseTimerInput("5м 30с"), 330000)
+assert.equal(ctx.parseTimerInput("5мин 30сек"), 330000)
+assert.equal(ctx.parseTimerInput("1 минуту 5 секунд"), 65000)
+assert.equal(ctx.parseTimerInput("45s"), 45000)
+assert.equal(ctx.parseTimerInput("5m 30"), -1)
+assert.equal(ctx.parseTimerInput("5m foo"), -1)
+assert.equal(ctx.parseTimerInput("bad"), -1)
+
+assert.deepEqual({ ...ctx.parseAlarmTime("7:30") }, { hour: 7, minute: 30 })
+assert.deepEqual({ ...ctx.parseAlarmTime("0730") }, { hour: 7, minute: 30 })
+assert.deepEqual({ ...ctx.parseAlarmTime("9") }, { hour: 9, minute: 0 })
+assert.equal(ctx.parseAlarmTime("25:00"), null)
+assert.equal(ctx.parseAlarmTime("12:60"), null)
+
+assert.deepEqual({ ...ctx.addMinutes(23, 58, 5) }, { hour: 0, minute: 3 })
+assert.deepEqual({ ...ctx.addMinutes(0, 2, -5) }, { hour: 23, minute: 57 })
+
+const now = new Date(2026, 11, 6, 8, 30, 15)
+const alarm = { alarmId: "a1", hour: 8, minute: 30, active: true }
+assert.equal(ctx.shouldTriggerAlarm(alarm, now, undefined), true)
+assert.equal(ctx.shouldTriggerAlarm(alarm, now, ctx.minuteKey(now)), false)
+assert.equal(ctx.shouldTriggerAlarm({ ...alarm, active: false }, now, undefined), false)
+
+// Sleep catch-up: slept from 08:25 to 08:40, alarm at 08:30 should fire once
+const beforeSleep = new Date(2026, 11, 6, 8, 25, 0).getTime()
+const afterWake = new Date(2026, 11, 6, 8, 40, 0).getTime()
+const missedKey = ctx.alarmTriggerKey(alarm, beforeSleep, afterWake, undefined)
+assert.equal(missedKey, "2026-12-06 08:30")
+assert.equal(ctx.alarmTriggerKey(alarm, beforeSleep, afterWake, missedKey), "")
+assert.equal(ctx.alarmTriggerKey({ alarmId: "a2", hour: 8, minute: 20, active: true }, beforeSleep, afterWake, undefined), "")
+
+const clean = ctx.sanitizeAlarms([
+    { hour: 9, minute: 0, label: "Work", active: true },
+    { hour: 7, minute: 15, label: "Wake", active: false },
+    { hour: "bad", minute: 0 }
+])
+assert.equal(clean.length, 2)
+assert.equal(clean[0].hour, 7)
+assert.equal(clean[1].hour, 9)
+
+console.log("clock_logic.js: all checks passed")

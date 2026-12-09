@@ -1,0 +1,1428 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import QtMultimedia
+import org.kde.kirigami as Kirigami
+import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.plasmoid
+import org.kde.plasma.plasma5support as Plasma5Support
+import "clock_logic.js" as Logic
+
+PlasmoidItem {
+    id: root
+
+    Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
+    preferredRepresentation: fullRepresentation
+
+    Layout.minimumWidth: 220
+    Layout.minimumHeight: 240
+    Layout.preferredWidth: 340
+    Layout.preferredHeight: 440
+
+    // 0 = Timer, 1 = Alarm, 2 = Stopwatch
+    property int activeTab: 0
+    property bool paletteOpen: false
+
+    // Persistence state
+    property bool loaded: false
+    property bool dirtyBeforeLoad: false
+    property int saveSeq: 0
+    property bool saveInFlight: false
+    property bool saveQueued: false
+    property bool watchInFlight: false
+    property double localRev: 0
+    property string lastSyncedJson: ""
+    property int execSeq: 0
+    readonly property string instanceTag: Math.floor(Math.random() * 1000000).toString(36)
+    readonly property string readCmd: "cat \"$HOME/.local/share/m3-expressive-clock/state.json\" 2>/dev/null || true #load-" + instanceTag
+
+    // Timer state
+    property double timerTotalMs: 5 * 60 * 1000
+    property double timerRemainingMs: 5 * 60 * 1000
+    property double timerEndMs: 0
+    property bool timerRunning: false
+    property bool timerRinging: false
+
+    // Alarm state
+    property int newAlarmHour: 8
+    property int newAlarmMinute: 0
+    property bool alarmRinging: false
+    property string ringingAlarmText: ""
+    property var lastTriggeredKeys: ({})
+    property double lastAlarmCheckMs: Date.now()
+
+    // Stopwatch state
+    property double swElapsedMs: 0
+    property double swStartMs: 0
+    property bool swRunning: false
+    property double swLastLapTotalMs: 0
+
+    readonly property bool isRinging: timerRinging || alarmRinging
+    readonly property var tabNames: ["Таймер", "Будильник", "Секундомер"]
+
+    readonly property bool systemIsDark: {
+        const c = Kirigami.Theme.backgroundColor
+        return (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) < 0.5
+    }
+
+    M3Palette {
+        id: m3
+        isDark: root.systemIsDark
+        seedHue: 0.75
+    }
+
+    ListModel { id: alarmsModel }
+    ListModel { id: lapsModel }
+
+    MediaPlayer {
+        id: ringPlayer
+        source: "file:///usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
+        loops: MediaPlayer.Infinite
+        audioOutput: AudioOutput { volume: 1.0 }
+    }
+
+    // --- Encoding & safe subprocess helpers ---
+    function toUtf8Base64(str) {
+        const utf8 = unescape(encodeURIComponent(str))
+        const bytes = new Uint8Array(utf8.length)
+        for (let i = 0; i < utf8.length; i++) bytes[i] = utf8.charCodeAt(i)
+        return Qt.btoa(bytes.buffer)
+    }
+
+    function sendNotification(title, body) {
+        const b64 = toUtf8Base64(JSON.stringify({ title: String(title), body: String(body) }))
+        root.execSeq += 1
+        // Base64-decoded JSON avoids shell interpolation of user-entered alarm labels.
+        const cmd = "python3 -c \"import base64, json, shutil, subprocess; "
+            + "d=json.loads(base64.b64decode('" + b64 + "')); "
+            + "bin=shutil.which('notify-send'); "
+            + "bin and subprocess.Popen([bin, '-a', 'M3 Expressive Clock', '-u', 'critical', d['title'], d['body']])\" "
+            + "#notify-" + root.execSeq
+        execSource.connectSource(cmd)
+    }
+
+    function playRingSound() {
+        if (!root.isRinging) return
+        if (ringPlayer.playbackState !== MediaPlayer.PlayingState) {
+            ringPlayer.play()
+        }
+    }
+
+    function stopRingSound() {
+        ringPlayer.stop()
+    }
+
+    function stopRinging() {
+        const wasTimer = root.timerRinging
+        root.timerRinging = false
+        root.alarmRinging = false
+        root.ringingAlarmText = ""
+        if (wasTimer && !root.timerRunning && root.timerRemainingMs <= 0) {
+            root.timerRemainingMs = root.timerTotalMs
+        }
+        stopRingSound()
+    }
+
+    function snoozeAlarm() {
+        const now = new Date()
+        const next = Logic.addMinutes(now.getHours(), now.getMinutes(), 5)
+        addAlarm(next.hour, next.minute, "Повтор (+5м)", true)
+        root.alarmRinging = false
+        root.ringingAlarmText = ""
+        if (!root.isRinging) stopRingSound()
+    }
+
+    // --- Timer actions ---
+    function setTimerPreset(ms) {
+        if (!isFinite(ms) || ms <= 0) return
+        root.timerRunning = false
+        if (root.timerRinging) stopRinging()
+        root.timerTotalMs = ms
+        root.timerRemainingMs = ms
+        saveState()
+    }
+
+    function toggleTimer() {
+        if (root.timerRinging) {
+            stopRinging()
+            resetTimer()
+            return
+        }
+        if (root.timerRunning) {
+            root.timerRemainingMs = Math.max(0, root.timerEndMs - Date.now())
+            root.timerRunning = false
+        } else {
+            if (root.timerRemainingMs <= 0) {
+                if (root.timerTotalMs <= 0) return
+                root.timerRemainingMs = root.timerTotalMs
+            }
+            root.timerEndMs = Date.now() + root.timerRemainingMs
+            root.timerRunning = true
+        }
+    }
+
+    function resetTimer() {
+        root.timerRunning = false
+        if (root.timerRinging) stopRinging()
+        root.timerRemainingMs = root.timerTotalMs
+    }
+
+    // --- Alarm actions ---
+    function addAlarm(hour, minute, rawLabel, isOneShot) {
+        const label = (rawLabel || "").trim().slice(0, 60)
+        const id = "a-" + Date.now() + "-" + Math.floor(Math.random() * 1000)
+        const list = collectAlarms()
+        list.push({ alarmId: id, hour: hour, minute: minute, label: label, active: true, oneShot: Boolean(isOneShot) })
+        applyAlarms(Logic.sanitizeAlarms(list))
+        saveState()
+    }
+
+    function toggleAlarm(idx) {
+        if (idx < 0 || idx >= alarmsModel.count) return
+        alarmsModel.setProperty(idx, "active", !alarmsModel.get(idx).active)
+        saveState()
+    }
+
+    function removeAlarm(idx) {
+        if (idx < 0 || idx >= alarmsModel.count) return
+        delete root.lastTriggeredKeys[alarmsModel.get(idx).alarmId]
+        alarmsModel.remove(idx)
+        saveState()
+    }
+
+    function collectAlarms() {
+        const items = []
+        for (let i = 0; i < alarmsModel.count; i++) {
+            const a = alarmsModel.get(i)
+            items.push({
+                alarmId: String(a.alarmId),
+                hour: Number(a.hour),
+                minute: Number(a.minute),
+                label: String(a.label),
+                active: Boolean(a.active),
+                oneShot: Boolean(a.oneShot)
+            })
+        }
+        return items
+    }
+
+    function applyAlarms(list) {
+        alarmsModel.clear()
+        for (let i = 0; i < list.length; i++) {
+            alarmsModel.append(list[i])
+        }
+    }
+
+    // --- Stopwatch actions ---
+    function toggleStopwatch() {
+        if (root.swRunning) {
+            root.swElapsedMs = Math.max(root.swElapsedMs, Date.now() - root.swStartMs)
+            root.swRunning = false
+        } else {
+            root.swStartMs = Date.now() - root.swElapsedMs
+            root.swRunning = true
+        }
+    }
+
+    function lapStopwatch() {
+        if (!root.swRunning) return
+        const total = Math.max(root.swElapsedMs, Date.now() - root.swStartMs)
+        root.swElapsedMs = total
+        const delta = Math.max(0, total - root.swLastLapTotalMs)
+        root.swLastLapTotalMs = total
+        lapsModel.insert(0, { lapNum: lapsModel.count + 1, lapMs: delta, totalMs: total })
+    }
+
+    function resetStopwatch() {
+        root.swRunning = false
+        root.swElapsedMs = 0
+        root.swLastLapTotalMs = 0
+        lapsModel.clear()
+    }
+
+    function selectHue(hue) {
+        m3.seedHue = hue
+        saveState()
+    }
+
+    // --- Persistence (~/.local/share/m3-expressive-clock/state.json) ---
+    function saveState() {
+        if (!root.loaded) {
+            root.dirtyBeforeLoad = true
+            return
+        }
+        if (root.saveInFlight) {
+            root.saveQueued = true
+            return
+        }
+        root.localRev = Math.max(root.localRev + 1, Date.now())
+        const payload = JSON.stringify({
+            rev: root.localRev,
+            seedHue: m3.seedHue,
+            timerTotalMs: root.timerTotalMs,
+            alarms: collectAlarms()
+        }, null, 2)
+        root.lastSyncedJson = payload
+        const b64 = toUtf8Base64(payload)
+        root.saveSeq += 1
+        root.saveInFlight = true
+        root.saveQueued = false
+        const cmd = "python3 -c \"import base64, os, pathlib; "
+            + "p=pathlib.Path.home()/'.local/share/m3-expressive-clock/state.json'; "
+            + "p.parent.mkdir(parents=True, exist_ok=True); "
+            + "t=p.with_name(f'state.{os.getpid()}.tmp'); "
+            + "t.write_bytes(base64.b64decode('" + b64 + "')); "
+            + "os.replace(t, p)\" #save-" + root.instanceTag + "-" + root.saveSeq
+        saveSource.connectSource(cmd)
+    }
+
+    function loadJson(raw) {
+        if (raw === root.lastSyncedJson) return
+        if (!raw || !raw.length) return
+        try {
+            const parsed = JSON.parse(raw)
+            const rev = (typeof parsed.rev === "number" && isFinite(parsed.rev)) ? parsed.rev : 0
+            if (rev < root.localRev) return
+            if (rev > root.localRev) root.localRev = rev
+            root.lastSyncedJson = raw
+            if (typeof parsed.seedHue === "number" && isFinite(parsed.seedHue)) {
+                m3.seedHue = Math.max(0, Math.min(1, parsed.seedHue))
+            }
+            if (typeof parsed.timerTotalMs === "number" && isFinite(parsed.timerTotalMs) && parsed.timerTotalMs > 0) {
+                const nextTotal = Logic.adjustDuration(0, parsed.timerTotalMs)
+                if (nextTotal !== root.timerTotalMs) {
+                    const wasIdle = !root.timerRunning && !root.timerRinging && root.timerRemainingMs === root.timerTotalMs
+                    root.timerTotalMs = nextTotal
+                    if (wasIdle) root.timerRemainingMs = nextTotal
+                }
+            }
+            if (Array.isArray(parsed.alarms)) {
+                applyAlarms(Logic.sanitizeAlarms(parsed.alarms))
+            }
+        } catch (e) {
+            console.warn("M3 Expressive Clock: failed to parse state.json:", e)
+        }
+    }
+
+    function pollState() {
+        if (root.watchInFlight || root.saveInFlight || root.saveQueued) return
+        root.watchInFlight = true
+        loadSource.connectSource(root.readCmd)
+    }
+
+    Component.onCompleted: pollState()
+
+    Plasma5Support.DataSource {
+        id: loadSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(sourceName, data) {
+            loadSource.disconnectSource(sourceName)
+            root.watchInFlight = false
+            if (root.saveInFlight || root.saveQueued) return
+            if (!root.dirtyBeforeLoad) {
+                root.loadJson((data["stdout"] || "").trim())
+            }
+            root.loaded = true
+            if (root.dirtyBeforeLoad) {
+                root.dirtyBeforeLoad = false
+                root.saveState()
+            }
+        }
+    }
+
+    Plasma5Support.DataSource {
+        id: saveSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(sourceName, data) {
+            if (data["stderr"] && data["stderr"].trim().length > 0) {
+                console.warn("M3 Expressive Clock save error:", data["stderr"])
+            }
+            saveSource.disconnectSource(sourceName)
+            root.saveInFlight = false
+            if (root.saveQueued) root.saveState()
+        }
+    }
+
+    Plasma5Support.DataSource {
+        id: execSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(sourceName) {
+            execSource.disconnectSource(sourceName)
+        }
+    }
+
+    // --- Ticks ---
+    // Timer tick (100ms while running)
+    Timer {
+        interval: 100
+        running: root.timerRunning
+        repeat: true
+        onTriggered: {
+            const rem = root.timerEndMs - Date.now()
+            if (rem <= 0) {
+                root.timerRemainingMs = 0
+                root.timerRunning = false
+                root.timerRinging = true
+                root.sendNotification("Таймер", "Время вышло")
+                root.playRingSound()
+            } else {
+                root.timerRemainingMs = rem
+            }
+        }
+    }
+
+    // Stopwatch tick (~30fps while running)
+    Timer {
+        interval: 33
+        running: root.swRunning
+        repeat: true
+        onTriggered: root.swElapsedMs = Math.max(root.swElapsedMs, Date.now() - root.swStartMs)
+    }
+
+    // Alarm checker + cross-instance state sync (1s)
+    // shortcut: 1s poll for alarms & state.json sync; alarms catch up after sleep while widget is alive.
+    Timer {
+        interval: 1000
+        running: true
+        repeat: true
+        onTriggered: {
+            const nowMs = Date.now()
+            const prevMs = root.lastAlarmCheckMs
+            root.lastAlarmCheckMs = nowMs
+            const curKey = Logic.minuteKey(new Date(nowMs))
+            const triggered = []
+            const removeIndices = []
+            for (let i = 0; i < alarmsModel.count; i++) {
+                const a = alarmsModel.get(i)
+                const trigKey = Logic.alarmTriggerKey(a, prevMs, nowMs, root.lastTriggeredKeys[a.alarmId])
+                if (trigKey.length > 0) {
+                    root.lastTriggeredKeys[a.alarmId] = trigKey
+                    triggered.push(Logic.formatHM(a.hour, a.minute) + (a.label.length ? " — " + a.label : ""))
+                    if (a.oneShot) removeIndices.push(i)
+                }
+            }
+            for (let k in root.lastTriggeredKeys) {
+                if (root.lastTriggeredKeys[k] !== curKey) delete root.lastTriggeredKeys[k]
+            }
+            if (removeIndices.length > 0) {
+                for (let j = removeIndices.length - 1; j >= 0; j--) {
+                    alarmsModel.remove(removeIndices[j])
+                }
+                root.saveState()
+            }
+            if (triggered.length > 0) {
+                const summary = triggered.join(", ")
+                root.alarmRinging = true
+                root.ringingAlarmText = summary
+                root.sendNotification("Будильник", summary)
+                root.playRingSound()
+            }
+            if (root.loaded) root.pollState()
+        }
+    }
+
+    fullRepresentation: Item {
+        anchors.fill: parent
+        implicitWidth: 340
+        implicitHeight: 440
+
+        // Outer M3 Expressive container (Extra Large Increased: 32px radius)
+        Rectangle {
+            id: surface
+            anchors.fill: parent
+            readonly property int pad: Math.max(10, Math.min(18, Math.round(Math.min(width, height) * 0.05)))
+            readonly property int gap: Math.max(6, Math.min(12, Math.round(height * 0.025)))
+            readonly property int btnH: Math.max(36, Math.min(44, Math.round(height * 0.11)))
+
+            radius: Math.max(20, Math.min(32, Math.round(Math.min(width, height) * 0.1)))
+            color: m3.surfaceContainer
+            border.width: 1
+            border.color: m3.outlineVariant
+            clip: true
+
+            Behavior on color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
+            Behavior on border.color { ColorAnimation { duration: 240; easing.type: Easing.OutCubic } }
+
+            Flickable {
+                id: scrollArea
+                anchors.fill: parent
+                anchors.margins: surface.pad
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                contentWidth: width
+                contentHeight: Math.max(height, mainCol.implicitHeight)
+                interactive: contentHeight > height + 1
+                onContentHeightChanged: if (contentHeight <= height) contentY = 0
+
+                ColumnLayout {
+                    id: mainCol
+                    width: scrollArea.width
+                    height: Math.max(scrollArea.height, implicitHeight)
+                    spacing: surface.gap
+
+                // Header: Title + color picker toggle
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    Text {
+                        text: root.tabNames[root.activeTab]
+                        color: m3.onSurface
+                        font.pixelSize: Math.max(16, Math.min(22, Math.round(surface.width * 0.068)))
+                        font.weight: Font.Bold
+                        font.letterSpacing: -0.3
+                        elide: Text.ElideRight
+                        Layout.alignment: Qt.AlignVCenter
+                        Behavior on color { ColorAnimation { duration: 200 } }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    // Color picker toggle button (morphs circle <-> squircle when open)
+                    Rectangle {
+                        id: colorToggleBtn
+                        Layout.preferredWidth: 38
+                        Layout.preferredHeight: 38
+                        radius: root.paletteOpen ? 12 : 19
+                        color: root.paletteOpen ? m3.primaryContainer : m3.surfaceContainerHigh
+                        scale: colorToggleMouse.pressed ? 0.90 : 1.0
+
+                        Behavior on radius { NumberAnimation { duration: 300; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
+                        Behavior on color { ColorAnimation { duration: 200 } }
+                        Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 18
+                            height: 18
+                            radius: 9
+                            color: m3.primary
+                            border.width: 2
+                            border.color: root.paletteOpen ? m3.primaryContainerFg : m3.surfaceContainer
+                            Behavior on color { ColorAnimation { duration: 200 } }
+                        }
+
+                        MouseArea {
+                            id: colorToggleMouse
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.paletteOpen = !root.paletteOpen
+                        }
+
+                        QQC2.ToolTip.visible: colorToggleMouse.containsMouse
+                        QQC2.ToolTip.text: "Выбрать цвет"
+                        QQC2.ToolTip.delay: 500
+                    }
+                }
+
+                // Expandable M3 Expressive color swatch bar
+                Item {
+                    visible: Layout.preferredHeight > 1
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.paletteOpen ? 46 : 0
+                    opacity: root.paletteOpen ? 1.0 : 0.0
+                    clip: true
+
+                    Behavior on Layout.preferredHeight {
+                        NumberAnimation { duration: 300; easing.type: Easing.OutBack; easing.overshoot: 0.7 }
+                    }
+                    Behavior on opacity { NumberAnimation { duration: 180 } }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 23
+                        color: m3.surfaceContainerHigh
+                        Behavior on color { ColorAnimation { duration: 220 } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 4
+
+                            Repeater {
+                                model: m3.swatches
+                                delegate: Item {
+                                    required property var modelData
+                                    readonly property bool selected: Math.abs(m3.seedHue - modelData.hue) < 0.02
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+
+                                    Rectangle {
+                                        readonly property real sz: Math.max(12, Math.min(selected ? 26 : 20, parent.width - 2))
+                                        anchors.centerIn: parent
+                                        width: sz
+                                        height: sz
+                                        radius: selected ? Math.round(sz * 0.34) : (sz / 2)
+                                        color: modelData.preview
+                                        scale: swatchMouse.pressed ? 0.85 : 1.0
+
+                                        Behavior on width { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
+                                        Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
+                                        Behavior on radius { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
+                                        Behavior on scale { NumberAnimation { duration: 120 } }
+
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 8
+                                            height: 8
+                                            radius: 4
+                                            color: "#FFFFFF"
+                                            visible: selected
+                                            opacity: selected ? 1.0 : 0.0
+                                            Behavior on opacity { NumberAnimation { duration: 160 } }
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        id: swatchMouse
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.selectHue(modelData.hue)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Connected M3 Expressive mode switcher
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 34
+                    radius: 17
+                    color: m3.surfaceContainerHigh
+                    Behavior on color { ColorAnimation { duration: 220 } }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        spacing: 3
+
+                        Repeater {
+                            model: root.tabNames
+                            delegate: Rectangle {
+                                required property int index
+                                required property string modelData
+                                readonly property bool active: root.activeTab === index
+                                readonly property bool hasActivity: (index === 0 && (root.timerRunning || root.timerRinging))
+                                    || (index === 1 && root.alarmRinging)
+                                    || (index === 2 && root.swRunning)
+
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.minimumWidth: 0
+                                radius: active ? 14 : 10
+                                color: active ? m3.primaryContainer : "transparent"
+                                scale: tabMouse.pressed ? 0.96 : 1.0
+
+                                Behavior on radius { NumberAnimation { duration: 240; easing.type: Easing.OutBack } }
+                                Behavior on color { ColorAnimation { duration: 180 } }
+                                Behavior on scale { NumberAnimation { duration: 120 } }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 4
+                                    anchors.rightMargin: 4
+                                    spacing: 4
+
+                                    Item { Layout.fillWidth: true }
+
+                                    Rectangle {
+                                        visible: hasActivity
+                                        Layout.preferredWidth: 6
+                                        Layout.preferredHeight: 6
+                                        radius: 3
+                                        color: m3.primary
+                                        Layout.alignment: Qt.AlignVCenter
+                                    }
+
+                                    Text {
+                                        text: modelData
+                                        color: active ? m3.primaryContainerFg : m3.onSurfaceVariant
+                                        font.pixelSize: surface.width < 290 ? 11 : 12
+                                        font.weight: active ? Font.DemiBold : Font.Medium
+                                        elide: Text.ElideRight
+                                        Layout.maximumWidth: parent.width - (hasActivity ? 14 : 4)
+                                        Layout.alignment: Qt.AlignVCenter
+                                        Behavior on color { ColorAnimation { duration: 180 } }
+                                    }
+
+                                    Item { Layout.fillWidth: true }
+                                }
+
+                                MouseArea {
+                                    id: tabMouse
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.activeTab = index
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Active ringing banner (visible across all tabs)
+                Rectangle {
+                    visible: root.isRinging
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    radius: 18
+                    color: m3.primaryContainer
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 8
+                        spacing: 8
+
+                        Text {
+                            text: (root.timerRinging && root.alarmRinging)
+                                ? ("Таймер + " + root.ringingAlarmText)
+                                : (root.alarmRinging ? ("Будильник " + root.ringingAlarmText) : "Таймер завершён")
+                            color: m3.primaryContainerFg
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        Rectangle {
+                            visible: root.alarmRinging
+                            Layout.preferredWidth: snoozeTxt.implicitWidth + 16
+                            Layout.preferredHeight: 30
+                            radius: 15
+                            color: m3.surfaceContainerHigh
+
+                            Text {
+                                id: snoozeTxt
+                                anchors.centerIn: parent
+                                text: "+5м"
+                                color: m3.onSurface
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.snoozeAlarm()
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: stopTxt.implicitWidth + 20
+                            Layout.preferredHeight: 30
+                            radius: 15
+                            color: m3.primary
+
+                            Text {
+                                id: stopTxt
+                                anchors.centerIn: parent
+                                text: "Стоп"
+                                color: m3.primaryFg
+                                font.pixelSize: 12
+                                font.weight: Font.Bold
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.stopRinging()
+                            }
+                        }
+                    }
+                }
+
+                // --- Content area (direct visibility avoids StackLayout inheriting hidden tabs' implicitHeight) ---
+
+                // ==================== TAB 0: TIMER ====================
+                ColumnLayout {
+                    visible: root.activeTab === 0
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: surface.gap
+
+                        // Circular progress ring + time
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 76
+
+                            readonly property real ringSize: Math.max(64, Math.min(width - 4, height - 2, 184))
+                            readonly property real progress: root.timerRinging ? 1.0
+                                : (root.timerTotalMs > 0 ? Math.max(0, Math.min(1, root.timerRemainingMs / root.timerTotalMs)) : 0)
+
+                            Canvas {
+                                id: timerRing
+                                width: parent.ringSize
+                                height: parent.ringSize
+                                anchors.centerIn: parent
+
+                                property real animProgress: parent.progress
+                                Behavior on animProgress {
+                                    NumberAnimation { duration: 120; easing.type: Easing.OutCubic }
+                                }
+                                onAnimProgressChanged: requestPaint()
+                                onWidthChanged: requestPaint()
+                                onVisibleChanged: if (visible) requestPaint()
+                                onAvailableChanged: if (available) requestPaint()
+
+                                Connections {
+                                    target: m3
+                                    function onPrimaryChanged() { timerRing.requestPaint() }
+                                    function onSurfaceContainerHighestChanged() { timerRing.requestPaint() }
+                                }
+
+                                onPaint: {
+                                    const ctx = getContext("2d")
+                                    ctx.reset()
+                                    const cx = width / 2
+                                    const cy = height / 2
+                                    const stroke = Math.max(5, Math.min(10, Math.round(width * 0.06)))
+                                    const r = Math.max(10, Math.min(cx, cy) - stroke)
+
+                                    // Track
+                                    ctx.beginPath()
+                                    ctx.arc(cx, cy, r, 0, Math.PI * 2)
+                                    ctx.strokeStyle = m3.surfaceContainerHighest
+                                    ctx.lineWidth = stroke
+                                    ctx.stroke()
+
+                                    // Active arc
+                                    if (animProgress > 0.001) {
+                                        ctx.beginPath()
+                                        const start = -Math.PI / 2
+                                        ctx.arc(cx, cy, r, start, start + Math.PI * 2 * animProgress)
+                                        ctx.strokeStyle = m3.primary
+                                        ctx.lineWidth = stroke
+                                        ctx.lineCap = "round"
+                                        ctx.stroke()
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: timerRing
+                                enabled: !timerEdit.readOnly
+                                cursorShape: Qt.IBeamCursor
+                                onClicked: timerEdit.forceActiveFocus()
+                            }
+
+                            Column {
+                                anchors.centerIn: parent
+                                width: Math.max(40, timerRing.width - 24)
+                                spacing: 2
+
+                                TextInput {
+                                    id: timerEdit
+                                    property bool dirty: false
+
+                                    width: parent.width
+                                    clip: true
+                                    maximumLength: 12
+                                    horizontalAlignment: TextInput.AlignHCenter
+                                    readOnly: root.timerRunning || root.timerRinging
+                                    selectByMouse: !readOnly
+                                    cursorVisible: activeFocus && !readOnly
+                                    text: Logic.formatTimer(root.timerRemainingMs)
+                                    color: root.timerRinging ? m3.primary : m3.onSurface
+                                    selectionColor: m3.primaryContainer
+                                    selectedTextColor: m3.primaryContainerFg
+                                    font.pixelSize: Math.max(14, Math.round(timerRing.width * (text.length > 5 ? 0.15 : 0.21)))
+                                    font.weight: Font.Bold
+                                    font.letterSpacing: -0.5
+
+                                    Behavior on color { ColorAnimation { duration: 180 } }
+
+                                    function restoreBinding() {
+                                        dirty = false
+                                        text = Qt.binding(function() { return Logic.formatTimer(root.timerRemainingMs) })
+                                    }
+
+                                    function cancelEdit() {
+                                        restoreBinding()
+                                        focus = false
+                                    }
+
+                                    function commitEdit() {
+                                        if (dirty) {
+                                            const ms = Logic.parseTimerInput(text)
+                                            if (ms > 0) root.setTimerPreset(ms)
+                                        }
+                                        restoreBinding()
+                                    }
+
+                                    onTextEdited: dirty = true
+
+                                    onActiveFocusChanged: {
+                                        if (activeFocus && !readOnly) {
+                                            dirty = false
+                                            // Defer selectAll so mousePressEvent doesn't clear the selection.
+                                            Qt.callLater(function() { if (timerEdit.activeFocus) timerEdit.selectAll() })
+                                        } else if (!activeFocus && !readOnly) {
+                                            commitEdit()
+                                        }
+                                    }
+
+                                    onVisibleChanged: {
+                                        if (!visible && (activeFocus || dirty)) cancelEdit()
+                                    }
+
+                                    onAccepted: {
+                                        commitEdit()
+                                        focus = false
+                                    }
+
+                                    Keys.onEscapePressed: cancelEdit()
+                                }
+
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    visible: timerRing.width >= 100
+                                    text: root.timerRinging ? "Готово"
+                                        : (root.timerRunning ? "Идёт отсчёт" : (timerEdit.activeFocus ? "Enter — ок" : "Клик для ввода"))
+                                    color: m3.onSurfaceVariant
+                                    opacity: (root.timerRunning || root.timerRinging || timerEdit.activeFocus) ? 1.0 : 0.6
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                }
+                            }
+                        }
+
+                        // Primary Play/Pause + Reset controls
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: surface.btnH
+                                radius: (root.timerRunning || timerPlayMouse.pressed) ? 14 : (surface.btnH / 2)
+                                color: root.timerRunning ? m3.primaryContainer : m3.primary
+                                opacity: (!root.timerRunning && root.timerTotalMs <= 0 && !root.timerRinging) ? 0.45 : 1.0
+                                scale: timerPlayMouse.pressed ? 0.96 : 1.0
+
+                                Behavior on radius { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
+                                Behavior on color { ColorAnimation { duration: 180 } }
+                                Behavior on scale { NumberAnimation { duration: 120 } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: root.timerRinging ? "Остановить" : (root.timerRunning ? "Пауза" : "Старт")
+                                    color: root.timerRunning ? m3.primaryContainerFg : m3.primaryFg
+                                    font.pixelSize: 14
+                                    font.weight: Font.Bold
+                                }
+
+                                MouseArea {
+                                    id: timerPlayMouse
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (timerEdit.activeFocus) {
+                                            timerEdit.commitEdit()
+                                            timerEdit.focus = false
+                                        }
+                                        root.toggleTimer()
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: Math.min(84, Math.max(64, Math.round(surface.width * 0.27)))
+                                Layout.preferredHeight: surface.btnH
+                                radius: timerResetMouse.pressed ? 12 : (surface.btnH / 2)
+                                color: m3.surfaceContainerHigh
+                                scale: timerResetMouse.pressed ? 0.94 : 1.0
+
+                                Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
+                                Behavior on color { ColorAnimation { duration: 180 } }
+                                Behavior on scale { NumberAnimation { duration: 120 } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "Сброс"
+                                    color: m3.onSurface
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                }
+
+                                MouseArea {
+                                    id: timerResetMouse
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        timerEdit.cancelEdit()
+                                        root.resetTimer()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                // ==================== TAB 1: ALARM ====================
+                ColumnLayout {
+                    visible: root.activeTab === 1
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: surface.gap
+
+                        // Segmented M3 Expressive alarm list
+                        ListView {
+                            id: alarmList
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 72
+                            model: alarmsModel
+                            spacing: 3
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            Text {
+                                anchors.centerIn: parent
+                                width: parent.width - 16
+                                visible: alarmsModel.count === 0
+                                text: "Нет будильников — добавь ниже"
+                                color: m3.onSurfaceVariant
+                                font.pixelSize: 13
+                                wrapMode: Text.WordWrap
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+
+                            delegate: Rectangle {
+                                id: alarmCard
+                                required property int index
+                                required property int hour
+                                required property int minute
+                                required property string label
+                                required property bool active
+
+                                readonly property bool isFirst: index === 0
+                                readonly property bool isLast: index === alarmsModel.count - 1
+                                readonly property real targetTopRadius: active ? (isFirst ? 20 : 4) : 16
+                                readonly property real targetBottomRadius: active ? (isLast ? 20 : 4) : 16
+
+                                width: alarmList.width
+                                height: 56
+                                color: active ? m3.surfaceContainerHigh : m3.surfaceContainerLow
+
+                                topLeftRadius: targetTopRadius
+                                topRightRadius: targetTopRadius
+                                bottomLeftRadius: targetBottomRadius
+                                bottomRightRadius: targetBottomRadius
+
+                                Behavior on topLeftRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
+                                Behavior on topRightRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
+                                Behavior on bottomLeftRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
+                                Behavior on bottomRightRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
+                                Behavior on color { ColorAnimation { duration: 200 } }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 10
+                                    spacing: 10
+
+                                    Column {
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignVCenter
+                                        spacing: 1
+
+                                        Text {
+                                            text: Logic.formatHM(alarmCard.hour, alarmCard.minute)
+                                            color: alarmCard.active ? m3.onSurface : m3.onSurfaceVariant
+                                            opacity: alarmCard.active ? 1.0 : 0.65
+                                            font.pixelSize: 19
+                                            font.weight: Font.Bold
+                                        }
+
+                                        Text {
+                                            visible: alarmCard.label.length > 0
+                                            text: alarmCard.label
+                                            color: m3.onSurfaceVariant
+                                            font.pixelSize: 11
+                                            elide: Text.ElideRight
+                                            width: parent.width
+                                        }
+                                    }
+
+                                    // M3 Expressive switch
+                                    Rectangle {
+                                        Layout.preferredWidth: 44
+                                        Layout.preferredHeight: 26
+                                        radius: 13
+                                        color: alarmCard.active ? m3.primary : m3.surfaceContainerHighest
+                                        border.width: alarmCard.active ? 0 : 1.5
+                                        border.color: m3.outline
+                                        Layout.alignment: Qt.AlignVCenter
+
+                                        Behavior on color { ColorAnimation { duration: 180 } }
+
+                                        Rectangle {
+                                            width: alarmCard.active ? 20 : 14
+                                            height: width
+                                            radius: width / 2
+                                            y: (parent.height - height) / 2
+                                            x: alarmCard.active ? (parent.width - width - 3) : 5
+                                            color: alarmCard.active ? m3.primaryFg : m3.outline
+
+                                            Behavior on x { NumberAnimation { duration: 240; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
+                                            Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutBack } }
+                                            Behavior on color { ColorAnimation { duration: 180 } }
+                                        }
+
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.toggleAlarm(alarmCard.index)
+                                        }
+                                    }
+
+                                    // Delete button
+                                    Rectangle {
+                                        Layout.preferredWidth: 28
+                                        Layout.preferredHeight: 28
+                                        radius: 14
+                                        color: delAlarmMouse.containsMouse ? m3.surfaceContainerHighest : "transparent"
+                                        opacity: delAlarmMouse.containsMouse ? 1.0 : 0.45
+                                        Layout.alignment: Qt.AlignVCenter
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "×"
+                                            color: m3.onSurfaceVariant
+                                            font.pixelSize: 18
+                                        }
+
+                                        MouseArea {
+                                            id: delAlarmMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.removeAlarm(alarmCard.index)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Bottom Add Alarm Bar: HH : MM steppers + label + squircle "+"
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            // Editable alarm time input (type HH:MM or scroll with mouse wheel)
+                            Rectangle {
+                                Layout.preferredHeight: surface.btnH
+                                Layout.preferredWidth: surface.width < 270 ? 64 : 74
+                                radius: surface.btnH / 2
+                                color: m3.surfaceContainerHighest
+                                border.width: alarmTimeField.activeFocus ? 2 : 0
+                                border.color: m3.primary
+
+                                TextInput {
+                                    id: alarmTimeField
+                                    anchors.fill: parent
+                                    horizontalAlignment: TextInput.AlignHCenter
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    text: Logic.formatHM(root.newAlarmHour, root.newAlarmMinute)
+                                    color: m3.onSurface
+                                    selectionColor: m3.primaryContainer
+                                    selectedTextColor: m3.primaryContainerFg
+                                    font.pixelSize: surface.width < 270 ? 14 : 15
+                                    font.weight: Font.Bold
+                                    maximumLength: 8
+                                    selectByMouse: true
+
+                                    function bindTime() {
+                                        text = Qt.binding(function() { return Logic.formatHM(root.newAlarmHour, root.newAlarmMinute) })
+                                    }
+
+                                    function syncFromText() {
+                                        const parsed = Logic.parseAlarmTime(text)
+                                        if (parsed) {
+                                            root.newAlarmHour = parsed.hour
+                                            root.newAlarmMinute = parsed.minute
+                                        }
+                                        bindTime()
+                                        return parsed !== null
+                                    }
+
+                                    onActiveFocusChanged: {
+                                        if (activeFocus) {
+                                            Qt.callLater(function() { if (alarmTimeField.activeFocus) alarmTimeField.selectAll() })
+                                        } else {
+                                            syncFromText()
+                                        }
+                                    }
+
+                                    onVisibleChanged: {
+                                        if (!visible && activeFocus) {
+                                            syncFromText()
+                                            focus = false
+                                        }
+                                    }
+
+                                    onAccepted: {
+                                        if (syncFromText()) {
+                                            root.addAlarm(root.newAlarmHour, root.newAlarmMinute, alarmLabelField.text)
+                                            alarmLabelField.text = ""
+                                        }
+                                        focus = false
+                                    }
+
+                                    Keys.onEscapePressed: {
+                                        bindTime()
+                                        focus = false
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.NoButton
+                                    onWheel: function(w) {
+                                        if (alarmTimeField.activeFocus) alarmTimeField.syncFromText()
+                                        const next = Logic.addMinutes(root.newAlarmHour, root.newAlarmMinute, w.angleDelta.y > 0 ? 1 : -1)
+                                        root.newAlarmHour = next.hour
+                                        root.newAlarmMinute = next.minute
+                                        alarmTimeField.bindTime()
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 50
+                                Layout.preferredHeight: surface.btnH
+                                radius: surface.btnH / 2
+                                color: m3.surfaceContainerHighest
+                                border.width: alarmLabelField.activeFocus ? 2 : 0
+                                border.color: m3.primary
+
+                                QQC2.TextField {
+                                    id: alarmLabelField
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    placeholderText: "Подпись…"
+                                    placeholderTextColor: m3.onSurfaceVariant
+                                    color: m3.onSurface
+                                    font.pixelSize: 13
+                                    background: Item {}
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    selectByMouse: true
+                                    onVisibleChanged: if (!visible && activeFocus) focus = false
+                                    onAccepted: {
+                                        if (alarmTimeField.syncFromText()) {
+                                            root.addAlarm(root.newAlarmHour, root.newAlarmMinute, text)
+                                            text = ""
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: surface.btnH
+                                Layout.preferredHeight: surface.btnH
+                                radius: addAlarmMouse.pressed ? 10 : 16
+                                color: m3.primary
+                                scale: addAlarmMouse.pressed ? 0.92 : 1.0
+
+                                Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
+                                Behavior on color { ColorAnimation { duration: 200 } }
+                                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "+"
+                                    color: m3.primaryFg
+                                    font.pixelSize: 22
+                                    font.weight: Font.Bold
+                                }
+
+                                MouseArea {
+                                    id: addAlarmMouse
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (alarmTimeField.syncFromText()) {
+                                            root.addAlarm(root.newAlarmHour, root.newAlarmMinute, alarmLabelField.text)
+                                            alarmLabelField.text = ""
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                // ==================== TAB 2: STOPWATCH ====================
+                ColumnLayout {
+                    visible: root.activeTab === 2
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: surface.gap
+
+                        // Big expressive readout card
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.max(64, Math.min(108, Math.round(surface.height * 0.24)))
+                            radius: root.swRunning ? 26 : 20
+                            color: root.swRunning ? m3.primaryContainer : m3.surfaceContainerHigh
+
+                            Behavior on radius { NumberAnimation { duration: 280; easing.type: Easing.OutBack } }
+                            Behavior on color { ColorAnimation { duration: 220 } }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: Logic.formatStopwatch(root.swElapsedMs)
+                                color: root.swRunning ? m3.primaryContainerFg : m3.onSurface
+                                font.pixelSize: Math.max(20, Math.min(38, Math.round(parent.width * (root.swElapsedMs >= 3600000 ? 0.10 : 0.125))))
+                                font.weight: Font.Bold
+                                font.letterSpacing: -0.5
+                                Behavior on color { ColorAnimation { duration: 180 } }
+                            }
+                        }
+
+                        // Segmented laps list
+                        ListView {
+                            id: lapsList
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 56
+                            model: lapsModel
+                            spacing: 3
+                            clip: true
+                            boundsBehavior: Flickable.StopAtBounds
+
+                            Text {
+                                anchors.centerIn: parent
+                                width: parent.width - 16
+                                visible: lapsModel.count === 0
+                                text: "Круги появятся здесь"
+                                color: m3.onSurfaceVariant
+                                font.pixelSize: 13
+                                wrapMode: Text.WordWrap
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+
+                            delegate: Rectangle {
+                                required property int index
+                                required property int lapNum
+                                required property double lapMs
+                                required property double totalMs
+
+                                readonly property bool isFirst: index === 0
+                                readonly property bool isLast: index === lapsModel.count - 1
+
+                                width: lapsList.width
+                                height: 40
+                                color: m3.surfaceContainerHigh
+                                topLeftRadius: isFirst ? 18 : 4
+                                topRightRadius: isFirst ? 18 : 4
+                                bottomLeftRadius: isLast ? 18 : 4
+                                bottomRightRadius: isLast ? 18 : 4
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 6
+
+                                    Text {
+                                        text: "#" + lapNum
+                                        color: m3.primary
+                                        font.pixelSize: surface.width < 270 ? 11 : 13
+                                        font.weight: Font.Bold
+                                    }
+
+                                    Text {
+                                        text: "+" + Logic.formatStopwatch(lapMs)
+                                        color: m3.onSurfaceVariant
+                                        font.pixelSize: surface.width < 270 ? 11 : 13
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                    }
+
+                                    Text {
+                                        text: Logic.formatStopwatch(totalMs)
+                                        color: m3.onSurface
+                                        font.pixelSize: surface.width < 270 ? 11 : 13
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                            }
+                        }
+
+                        // Stopwatch Start/Pause + Lap/Reset controls
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: surface.btnH
+                                radius: (root.swRunning || swPlayMouse.pressed) ? 14 : (surface.btnH / 2)
+                                color: root.swRunning ? m3.primaryContainer : m3.primary
+                                scale: swPlayMouse.pressed ? 0.96 : 1.0
+
+                                Behavior on radius { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
+                                Behavior on color { ColorAnimation { duration: 180 } }
+                                Behavior on scale { NumberAnimation { duration: 120 } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: root.swRunning ? "Пауза" : "Старт"
+                                    color: root.swRunning ? m3.primaryContainerFg : m3.primaryFg
+                                    font.pixelSize: 14
+                                    font.weight: Font.Bold
+                                }
+
+                                MouseArea {
+                                    id: swPlayMouse
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.toggleStopwatch()
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: Math.min(84, Math.max(64, Math.round(surface.width * 0.27)))
+                                Layout.preferredHeight: surface.btnH
+                                radius: swSecMouse.pressed ? 12 : (surface.btnH / 2)
+                                color: m3.surfaceContainerHigh
+                                opacity: (!root.swRunning && root.swElapsedMs === 0) ? 0.45 : 1.0
+                                scale: swSecMouse.pressed ? 0.94 : 1.0
+
+                                Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
+                                Behavior on color { ColorAnimation { duration: 180 } }
+                                Behavior on scale { NumberAnimation { duration: 120 } }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: root.swRunning ? "Круг" : "Сброс"
+                                    color: m3.onSurface
+                                    font.pixelSize: 13
+                                    font.weight: Font.Medium
+                                }
+
+                                MouseArea {
+                                    id: swSecMouse
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (root.swRunning) root.lapStopwatch()
+                                        else root.resetStopwatch()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
