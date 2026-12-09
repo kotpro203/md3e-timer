@@ -75,11 +75,21 @@ PlasmoidItem {
     ListModel { id: alarmsModel }
     ListModel { id: lapsModel }
 
+    readonly property string primaryRingSource: "file:///usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
+    readonly property string fallbackRingSource: "file:///usr/share/sounds/freedesktop/stereo/complete.oga"
+
     MediaPlayer {
         id: ringPlayer
-        source: "file:///usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga"
+        source: root.primaryRingSource
         loops: MediaPlayer.Infinite
         audioOutput: AudioOutput { volume: 1.0 }
+        onErrorOccurred: function(error, errorString) {
+            console.warn("M3 Expressive Clock: audio error:", error, errorString)
+            if (source.toString() !== root.fallbackRingSource) {
+                source = root.fallbackRingSource
+                if (root.isRinging) play()
+            }
+        }
     }
 
     // --- Encoding & safe subprocess helpers ---
@@ -105,6 +115,12 @@ PlasmoidItem {
 
     function playRingSound() {
         if (!root.isRinging) return
+        if (ringPlayer.error !== MediaPlayer.NoError) {
+            const nextSource = (ringPlayer.source.toString() === root.fallbackRingSource)
+                ? root.primaryRingSource : root.fallbackRingSource
+            ringPlayer.source = ""
+            ringPlayer.source = nextSource
+        }
         if (ringPlayer.playbackState !== MediaPlayer.PlayingState) {
             ringPlayer.play()
         }
@@ -114,15 +130,19 @@ PlasmoidItem {
         ringPlayer.stop()
     }
 
-    function stopRinging() {
+    function stopTimerRinging() {
         const wasTimer = root.timerRinging
         root.timerRinging = false
-        root.alarmRinging = false
-        root.ringingAlarmText = ""
         if (wasTimer && !root.timerRunning && root.timerRemainingMs <= 0) {
             root.timerRemainingMs = root.timerTotalMs
         }
-        stopRingSound()
+        if (!root.isRinging) stopRingSound()
+    }
+
+    function stopRinging() {
+        root.alarmRinging = false
+        root.ringingAlarmText = ""
+        stopTimerRinging()
     }
 
     function snoozeAlarm() {
@@ -138,7 +158,7 @@ PlasmoidItem {
     function setTimerPreset(ms) {
         if (!isFinite(ms) || ms <= 0) return
         root.timerRunning = false
-        if (root.timerRinging) stopRinging()
+        if (root.timerRinging) stopTimerRinging()
         root.timerTotalMs = ms
         root.timerRemainingMs = ms
         saveState()
@@ -146,7 +166,7 @@ PlasmoidItem {
 
     function toggleTimer() {
         if (root.timerRinging) {
-            stopRinging()
+            stopTimerRinging()
             resetTimer()
             return
         }
@@ -165,7 +185,7 @@ PlasmoidItem {
 
     function resetTimer() {
         root.timerRunning = false
-        if (root.timerRinging) stopRinging()
+        if (root.timerRinging) stopTimerRinging()
         root.timerRemainingMs = root.timerTotalMs
     }
 
@@ -293,10 +313,10 @@ PlasmoidItem {
             }
             if (typeof parsed.timerTotalMs === "number" && isFinite(parsed.timerTotalMs) && parsed.timerTotalMs > 0) {
                 const nextTotal = Logic.adjustDuration(0, parsed.timerTotalMs)
-                if (nextTotal !== root.timerTotalMs) {
-                    const wasIdle = !root.timerRunning && !root.timerRinging && root.timerRemainingMs === root.timerTotalMs
+                const isIdle = !root.timerRunning && !root.timerRinging && root.timerRemainingMs === root.timerTotalMs
+                if (isIdle && nextTotal !== root.timerTotalMs) {
                     root.timerTotalMs = nextTotal
-                    if (wasIdle) root.timerRemainingMs = nextTotal
+                    root.timerRemainingMs = nextTotal
                 }
             }
             if (Array.isArray(parsed.alarms)) {
@@ -829,6 +849,8 @@ PlasmoidItem {
                                     maximumLength: 12
                                     horizontalAlignment: TextInput.AlignHCenter
                                     readOnly: root.timerRunning || root.timerRinging
+                                    enabled: !readOnly
+                                    activeFocusOnTab: !readOnly
                                     selectByMouse: !readOnly
                                     cursorVisible: activeFocus && !readOnly
                                     text: Logic.formatTimer(root.timerRemainingMs)
@@ -861,12 +883,27 @@ PlasmoidItem {
 
                                     onTextEdited: dirty = true
 
+                                    onReadOnlyChanged: {
+                                        if (readOnly) {
+                                            if (dirty) restoreBinding()
+                                            focus = false
+                                        }
+                                    }
+
+                                    onFocusChanged: {
+                                        if (readOnly && focus) focus = false
+                                    }
+
                                     onActiveFocusChanged: {
-                                        if (activeFocus && !readOnly) {
+                                        if (readOnly) {
+                                            focus = false
+                                            return
+                                        }
+                                        if (activeFocus) {
                                             dirty = false
                                             // Defer selectAll so mousePressEvent doesn't clear the selection.
-                                            Qt.callLater(function() { if (timerEdit.activeFocus) timerEdit.selectAll() })
-                                        } else if (!activeFocus && !readOnly) {
+                                            Qt.callLater(function() { if (timerEdit.activeFocus && !timerEdit.readOnly) timerEdit.selectAll() })
+                                        } else {
                                             commitEdit()
                                         }
                                     }
