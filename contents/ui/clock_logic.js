@@ -6,7 +6,12 @@ function pad2(n) {
     return (n < 10 ? "0" : "") + n
 }
 
+function finiteInt(n) {
+    return (typeof n === "number" && isFinite(n)) ? Math.floor(n) : 0
+}
+
 function formatTimer(ms) {
+    if (typeof ms !== "number" || !isFinite(ms)) return "00:00"
     var clamped = Math.max(0, ms)
     var totalSec = Math.ceil(clamped / 1000)
     var h = Math.floor(totalSec / 3600)
@@ -17,6 +22,7 @@ function formatTimer(ms) {
 }
 
 function formatStopwatch(ms) {
+    if (typeof ms !== "number" || !isFinite(ms)) return "00:00.00"
     var clamped = Math.max(0, Math.floor(ms))
     var cs = Math.floor((clamped % 1000) / 10)
     var totalSec = Math.floor(clamped / 1000)
@@ -28,12 +34,19 @@ function formatStopwatch(ms) {
 }
 
 function formatHM(hour, minute) {
-    return pad2(((hour % 24) + 24) % 24) + ":" + pad2(((minute % 60) + 60) % 60)
+    var h = finiteInt(hour)
+    var m = finiteInt(minute)
+    return pad2(((h % 24) + 24) % 24) + ":" + pad2(((m % 60) + 60) % 60)
 }
 
 function adjustDuration(currentMs, deltaMs) {
-    if (!isFinite(currentMs) || !isFinite(deltaMs)) return 0
+    if (typeof currentMs !== "number" || typeof deltaMs !== "number" || !isFinite(currentMs) || !isFinite(deltaMs)) return 0
     return Math.max(0, Math.min(MAX_TIMER_MS, currentMs + deltaMs))
+}
+
+function clampParsedMs(ms) {
+    if (ms === Infinity) return MAX_TIMER_MS
+    return adjustDuration(0, ms)
 }
 
 function parseTimerInput(raw) {
@@ -51,11 +64,11 @@ function parseTimerInput(raw) {
             nums.push(parseInt(parts[i].trim(), 10))
         }
         var sec = parts.length === 2 ? (nums[0] * 60 + nums[1]) : (nums[0] * 3600 + nums[1] * 60 + nums[2])
-        return adjustDuration(0, sec * 1000)
+        return clampParsedMs(sec * 1000)
     }
 
     // Unit format: e.g. "1h 20m 30s", "5мин 30сек", "1 минуту", "45s"
-    var unitRe = /(\d+(?:[.,]\d+)?)\s*(hours?|hrs?|h|час(?:а|ов)?|ч|mins?|m|мин(?:ут[аыу]?)?|м|secs?|s|сек(?:унд[аыу]?)?|с)(?=$|[\s\d])/g
+    var unitRe = /(\d+(?:[.,]\d+)?)\s*(hours?|hrs?|h|час(?:а|ов)?|ч|minutes?|mins?|m|мин(?:ут[аыу]?)?|м|seconds?|secs?|s|сек(?:унд[аыу]?)?|с)(?=$|[\s\d])/g
     var m
     var matched = false
     var totalSec = 0
@@ -70,14 +83,14 @@ function parseTimerInput(raw) {
     if (matched) {
         if (s.replace(unitRe, "").trim().length > 0) return -1
         var unitMs = Math.round(totalSec) * 1000
-        return adjustDuration(0, totalSec > 0 ? Math.max(1000, unitMs) : 0)
+        return clampParsedMs(totalSec > 0 ? Math.max(1000, unitMs) : 0)
     }
 
     // Bare number -> minutes (e.g. "10" => 10:00)
     if (/^\d+(?:[.,]\d+)?$/.test(s)) {
         var mins = parseFloat(s.replace(",", "."))
         var bareMs = Math.round(mins * 60) * 1000
-        return adjustDuration(0, mins > 0 ? Math.max(1000, bareMs) : 0)
+        return clampParsedMs(mins > 0 ? Math.max(1000, bareMs) : 0)
     }
     return -1
 }
@@ -106,7 +119,10 @@ function parseAlarmTime(raw) {
 }
 
 function addMinutes(hour, minute, delta) {
-    var total = (((hour * 60 + minute + delta) % 1440) + 1440) % 1440
+    var h = finiteInt(hour)
+    var m = finiteInt(minute)
+    var d = finiteInt(delta)
+    var total = (((h * 60 + m + d) % 1440) + 1440) % 1440
     return { hour: Math.floor(total / 60), minute: total % 60 }
 }
 

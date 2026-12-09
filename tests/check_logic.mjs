@@ -103,4 +103,29 @@ assert.equal(ctx.shouldTriggerAlarm({ alarmId: "a1", hour: 1, minute: 30, active
 ctx.pruneTriggeredKeys(keys, "2026-11-02 00:00")
 assert.equal("a1" in keys, false)
 
+// Overflow & English full unit names in parseTimerInput
+assert.equal(ctx.parseTimerInput("1 minute"), 60000)
+assert.equal(ctx.parseTimerInput("5 minutes"), 300000)
+assert.equal(ctx.parseTimerInput("1 second"), 1000)
+assert.equal(ctx.parseTimerInput("30 seconds"), 30000)
+assert.equal(ctx.parseTimerInput("9".repeat(315) + "h"), ctx.MAX_TIMER_MS)
+assert.equal(ctx.parseTimerInput("9".repeat(315) + ":00"), ctx.MAX_TIMER_MS)
+assert.equal(ctx.parseTimerInput("9".repeat(315)), ctx.MAX_TIMER_MS)
+
+// Safe non-finite / non-number / fractional handling
+assert.equal(ctx.formatTimer(NaN), "00:00")
+assert.equal(ctx.formatTimer(Infinity), "00:00")
+assert.equal(ctx.formatTimer(-Infinity), "00:00")
+assert.equal(ctx.formatTimer(new Date(0)), "00:00")
+assert.equal(ctx.formatStopwatch(NaN), "00:00.00")
+assert.equal(ctx.formatStopwatch(Infinity), "00:00.00")
+assert.equal(ctx.formatStopwatch(new Date(0)), "00:00.00")
+assert.equal(ctx.formatHM(NaN, Infinity), "00:00")
+assert.equal(ctx.formatHM(0.5, 0.5), "00:00")
+assert.equal(ctx.formatHM(new Date(0), "bad"), "00:00")
+assert.deepEqual({ ...ctx.addMinutes(8, 30, NaN) }, { hour: 8, minute: 30 })
+assert.deepEqual({ ...ctx.addMinutes(new Date(0), 5, 10) }, { hour: 0, minute: 15 })
+assert.equal(ctx.adjustDuration(new Date(0), 1000), 0)
+assert.equal(ctx.adjustDuration(1000, new Date(0)), 0)
+
 console.log("clock_logic.js: all checks passed")
