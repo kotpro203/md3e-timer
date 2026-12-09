@@ -26,12 +26,17 @@ PlasmoidItem {
     // Persistence state
     property bool loaded: false
     property bool dirtyBeforeLoad: false
+    property bool dirtyHue: false
+    property bool dirtyTimerTotal: false
+    property bool dirtyAlarms: false
     property int saveSeq: 0
     property bool saveInFlight: false
     property bool saveQueued: false
     property bool watchInFlight: false
     property double localRev: 0
     property string lastSyncedJson: ""
+    property string lastBadJson: ""
+    property string pendingSaveJson: ""
     property int execSeq: 0
     property int alarmSeq: 0
     readonly property string instanceTag: Math.floor(Math.random() * 1000000).toString(36)
@@ -108,7 +113,7 @@ PlasmoidItem {
         const cmd = "python3 -c \"import base64, json, shutil, subprocess; "
             + "d=json.loads(base64.b64decode('" + b64 + "')); "
             + "bin=shutil.which('notify-send'); "
-            + "bin and subprocess.Popen([bin, '-a', 'M3 Expressive Clock', '-u', 'critical', d['title'], d['body']])\" "
+            + "bin and subprocess.Popen([bin, '-a', 'M3 Expressive Clock', '-u', 'critical', '--', d['title'], d['body']])\" "
             + "#notify-" + root.execSeq
         execSource.connectSource(cmd)
     }
@@ -161,6 +166,7 @@ PlasmoidItem {
         if (root.timerRinging) stopTimerRinging()
         root.timerTotalMs = ms
         root.timerRemainingMs = ms
+        if (!root.loaded) root.dirtyTimerTotal = true
         saveState()
     }
 
@@ -197,12 +203,14 @@ PlasmoidItem {
         const list = collectAlarms()
         list.push({ alarmId: id, hour: hour, minute: minute, label: label, active: true, oneShot: Boolean(isOneShot) })
         applyAlarms(Logic.sanitizeAlarms(list))
+        if (!root.loaded) root.dirtyAlarms = true
         saveState()
     }
 
     function toggleAlarm(idx) {
         if (idx < 0 || idx >= alarmsModel.count) return
         alarmsModel.setProperty(idx, "active", !alarmsModel.get(idx).active)
+        if (!root.loaded) root.dirtyAlarms = true
         saveState()
     }
 
@@ -210,6 +218,7 @@ PlasmoidItem {
         if (idx < 0 || idx >= alarmsModel.count) return
         delete root.lastTriggeredKeys[alarmsModel.get(idx).alarmId]
         alarmsModel.remove(idx)
+        if (!root.loaded) root.dirtyAlarms = true
         saveState()
     }
 
@@ -230,6 +239,7 @@ PlasmoidItem {
     }
 
     function applyAlarms(list) {
+        if (JSON.stringify(list) === JSON.stringify(collectAlarms())) return
         alarmsModel.clear()
         for (let i = 0; i < list.length; i++) {
             alarmsModel.append(list[i])
@@ -265,6 +275,7 @@ PlasmoidItem {
 
     function selectHue(hue) {
         m3.seedHue = hue
+        if (!root.loaded) root.dirtyHue = true
         saveState()
     }
 
@@ -285,33 +296,46 @@ PlasmoidItem {
             timerTotalMs: root.timerTotalMs,
             alarms: collectAlarms()
         }, null, 2)
-        root.lastSyncedJson = payload
         const b64 = toUtf8Base64(payload)
+        root.pendingSaveJson = payload
         root.saveSeq += 1
         root.saveInFlight = true
         root.saveQueued = false
-        const cmd = "python3 -c \"import base64, os, pathlib; "
-            + "p=pathlib.Path.home()/'.local/share/m3-expressive-clock/state.json'; "
-            + "p.parent.mkdir(parents=True, exist_ok=True); "
-            + "t=p.with_name(f'state.{os.getpid()}.tmp'); "
-            + "t.write_bytes(base64.b64decode('" + b64 + "')); "
-            + "os.replace(t, p)\" #save-" + root.instanceTag + "-" + root.saveSeq
+        const cmd = "python3 -c \"import base64, os, pathlib\n"
+            + "p=pathlib.Path.home()/'.local/share/m3-expressive-clock/state.json'\n"
+            + "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            + "t=p.with_name(f'state.{os.getpid()}.tmp')\n"
+            + "try:\n"
+            + "    t.write_bytes(base64.b64decode('" + b64 + "'))\n"
+            + "    os.replace(t, p)\n"
+            + "except BaseException:\n"
+            + "    t.unlink(missing_ok=True)\n"
+            + "    raise\" #save-" + root.instanceTag + "-" + root.saveSeq
         saveSource.connectSource(cmd)
     }
 
-    function loadJson(raw) {
-        if (raw === root.lastSyncedJson) return
-        if (!raw || !raw.length) return
+    function loadJson(raw, preLoadAlarms) {
+        if (raw === root.lastSyncedJson || raw === root.lastBadJson) return
+        if (!raw || !raw.length) {
+            root.lastBadJson = ""
+            return
+        }
         try {
             const parsed = JSON.parse(raw)
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                root.lastBadJson = raw
+                console.warn("M3 Expressive Clock: invalid state.json root object")
+                return
+            }
+            root.lastBadJson = ""
             const rev = (typeof parsed.rev === "number" && isFinite(parsed.rev)) ? parsed.rev : 0
             if (rev < root.localRev) return
             if (rev > root.localRev) root.localRev = rev
             root.lastSyncedJson = raw
-            if (typeof parsed.seedHue === "number" && isFinite(parsed.seedHue)) {
+            if (!root.dirtyHue && typeof parsed.seedHue === "number" && isFinite(parsed.seedHue)) {
                 m3.seedHue = Math.max(0, Math.min(1, parsed.seedHue))
             }
-            if (typeof parsed.timerTotalMs === "number" && isFinite(parsed.timerTotalMs) && parsed.timerTotalMs > 0) {
+            if (!root.dirtyTimerTotal && typeof parsed.timerTotalMs === "number" && isFinite(parsed.timerTotalMs) && parsed.timerTotalMs > 0) {
                 const nextTotal = Logic.adjustDuration(0, parsed.timerTotalMs)
                 const isIdle = !root.timerRunning && !root.timerRinging && root.timerRemainingMs === root.timerTotalMs
                 if (isIdle && nextTotal !== root.timerTotalMs) {
@@ -319,10 +343,16 @@ PlasmoidItem {
                     root.timerRemainingMs = nextTotal
                 }
             }
-            if (Array.isArray(parsed.alarms)) {
-                applyAlarms(Logic.sanitizeAlarms(parsed.alarms))
+            const diskAlarms = Array.isArray(parsed.alarms) ? Logic.sanitizeAlarms(parsed.alarms) : null
+            if (preLoadAlarms && preLoadAlarms.length > 0) {
+                if (diskAlarms !== null) {
+                    applyAlarms(Logic.sanitizeAlarms(diskAlarms.concat(preLoadAlarms)))
+                }
+            } else if (diskAlarms !== null) {
+                applyAlarms(diskAlarms)
             }
         } catch (e) {
+            root.lastBadJson = raw
             console.warn("M3 Expressive Clock: failed to parse state.json:", e)
         }
     }
@@ -343,14 +373,15 @@ PlasmoidItem {
             loadSource.disconnectSource(sourceName)
             root.watchInFlight = false
             if (root.saveInFlight || root.saveQueued) return
-            if (!root.dirtyBeforeLoad) {
-                root.loadJson((data["stdout"] || "").trim())
-            }
+            const preLoadAlarms = root.dirtyAlarms ? root.collectAlarms() : []
+            const hadPreLoadDirty = root.dirtyBeforeLoad || root.dirtyHue || root.dirtyTimerTotal || root.dirtyAlarms
+            root.loadJson((data["stdout"] || "").trim(), preLoadAlarms)
             root.loaded = true
-            if (root.dirtyBeforeLoad) {
-                root.dirtyBeforeLoad = false
-                root.saveState()
-            }
+            root.dirtyBeforeLoad = false
+            root.dirtyHue = false
+            root.dirtyTimerTotal = false
+            root.dirtyAlarms = false
+            if (hadPreLoadDirty) root.saveState()
         }
     }
 
@@ -359,9 +390,15 @@ PlasmoidItem {
         engine: "executable"
         connectedSources: []
         onNewData: function(sourceName, data) {
-            if (data["stderr"] && data["stderr"].trim().length > 0) {
-                console.warn("M3 Expressive Clock save error:", data["stderr"])
+            const exitCode = data["exit code"] !== undefined ? Number(data["exit code"]) : 0
+            const errText = data["stderr"] ? data["stderr"].trim() : ""
+            if (exitCode !== 0 || errText.length > 0) {
+                console.warn("M3 Expressive Clock save error:", exitCode, errText)
+            } else {
+                root.lastSyncedJson = root.pendingSaveJson
+                root.lastBadJson = ""
             }
+            root.pendingSaveJson = ""
             saveSource.disconnectSource(sourceName)
             root.saveInFlight = false
             if (root.saveQueued) root.saveState()

@@ -12,19 +12,47 @@ const uiDir = path.join(repoRoot, "contents", "ui")
 const qmlBin = fs.existsSync("/usr/bin/qml6") ? "/usr/bin/qml6" : "qml6"
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "m3clock-qml-"))
 
-try {
-    // Prepare isolated ClockMain.qml from real contents/ui/main.qml without PlasmoidItem attached requirement.
+function runHarness(name, homeDir, harnessBody) {
+    const qmlDir = path.join(tmpDir, name)
+    fs.mkdirSync(qmlDir, { recursive: true })
     const mainSrc = fs.readFileSync(path.join(uiDir, "main.qml"), "utf8")
     const adaptedMain = mainSrc
         .replace(/^import org\.kde\.plasma\.plasmoid\s*\n/m, "")
         .replace(/^PlasmoidItem\s*\{/m, "Item {\n    property Component fullRepresentation\n    property var preferredRepresentation")
         .replace(/^\s*Plasmoid\.backgroundHints:.*$/m, "")
 
-    fs.writeFileSync(path.join(tmpDir, "ClockMain.qml"), adaptedMain, "utf8")
-    fs.symlinkSync(path.join(uiDir, "M3Palette.qml"), path.join(tmpDir, "M3Palette.qml"))
-    fs.symlinkSync(path.join(uiDir, "clock_logic.js"), path.join(tmpDir, "clock_logic.js"))
+    fs.writeFileSync(path.join(qmlDir, "ClockMain.qml"), adaptedMain, "utf8")
+    fs.symlinkSync(path.join(uiDir, "M3Palette.qml"), path.join(qmlDir, "M3Palette.qml"))
+    fs.symlinkSync(path.join(uiDir, "clock_logic.js"), path.join(qmlDir, "clock_logic.js"))
+    const harnessPath = path.join(qmlDir, "Harness.qml")
+    fs.writeFileSync(harnessPath, harnessBody, "utf8")
 
-    const harnessQml = `import QtQuick
+    const res = spawnSync(qmlBin, [harnessPath], {
+        env: {
+            ...process.env,
+            HOME: homeDir,
+            XDG_RUNTIME_DIR: tmpDir,
+            QT_QPA_PLATFORM: "offscreen",
+        },
+        encoding: "utf8",
+        timeout: 15000,
+    })
+
+    const combined = (res.stdout || "") + "\n" + (res.stderr || "")
+    assert.equal(res.status, 0, `[${name}] qml6 exited with ${res.status}:\n${combined}`)
+    assert.ok(combined.includes("TEST_PASS:ok"), `[${name}] missing pass marker:\n${combined}`)
+    for (const bad of ["TypeError", "ReferenceError", "URIError", "Binding loop", "QProcess: Destroyed"]) {
+        assert.ok(!combined.includes(bad), `[${name}] unexpected ${bad} in output:\n${combined}`)
+    }
+    return combined
+}
+
+try {
+    // --- Suite A: Main UI state machine, focus, audio fallback, corrupt JSON, unchanged alarm sync ---
+    const mainHome = path.join(tmpDir, "home-main")
+    fs.mkdirSync(mainHome, { recursive: true })
+
+    const mainOutput = runHarness("suite-main", mainHome, `import QtQuick
 import QtQuick.Window
 import QtMultimedia
 
@@ -36,6 +64,7 @@ Window {
 
     property bool ranTests: false
     property bool waitingFallback: false
+    property int alarmModelResets: 0
 
     ClockMain {
         id: clock
@@ -73,7 +102,7 @@ Window {
             if (!win.ranTests) {
                 if (!clock.loaded) return
                 win.ranTests = true
-                runPhase1()
+                runChecks()
                 return
             }
             if (win.waitingFallback) {
@@ -97,11 +126,11 @@ Window {
 
     function finishWhenIdle() {
         if (clock.saveInFlight || clock.watchInFlight) return
-        console.log("TEST_PASS:all_qml_checks_passed")
+        console.log("TEST_PASS:ok")
         Qt.quit()
     }
 
-    function runPhase1() {
+    function runChecks() {
         const rep = clock.fullRepresentation.createObject(clock, { width: 340, height: 440 })
         expect(rep !== null, "fullRepresentation created")
 
@@ -112,6 +141,11 @@ Window {
 
         const timerEdit = findChild(rep, function(o) { return typeof o.commitEdit === "function" })
         expect(timerEdit !== null, "timerEdit found")
+
+        const alarmList = findChild(rep, function(o) { return o.spacing === 3 && o.model !== undefined && o.boundsBehavior !== undefined })
+        expect(alarmList !== null, "alarmList found")
+        alarmList.model.modelReset.connect(function() { win.alarmModelResets += 1 })
+        alarmList.model.rowsRemoved.connect(function() { win.alarmModelResets += 1 })
 
         // 1. Timer stop/reset/preset must NOT dismiss an actively ringing alarm
         clock.alarmRinging = true
@@ -152,7 +186,7 @@ Window {
         clock.loadJson(JSON.stringify({ rev: clock.localRev + 20, timerTotalMs: 60000 }))
         expect(clock.timerTotalMs === 180000, "running loadJson preserves timerTotalMs")
 
-        clock.toggleTimer() // pause mid-countdown
+        clock.toggleTimer()
         expect(!clock.timerRunning && clock.timerRemainingMs < clock.timerTotalMs, "timer paused mid-countdown")
         clock.loadJson(JSON.stringify({ rev: clock.localRev + 30, timerTotalMs: 60000 }))
         expect(clock.timerTotalMs === 180000, "paused loadJson preserves timerTotalMs")
@@ -169,7 +203,7 @@ Window {
         expect(!timerEdit.activeFocus && !timerEdit.focus, "running timer clears activeFocus and focus")
         timerEdit.forceActiveFocus()
         expect(!timerEdit.activeFocus, "running timerEdit rejects forceActiveFocus")
-        clock.toggleTimer() // pause -> readOnly becomes false
+        clock.toggleTimer()
         expect(!timerEdit.activeFocus, "pausing does not re-enable stale activeFocus")
 
         timerEdit.forceActiveFocus()
@@ -183,11 +217,25 @@ Window {
         expect(!timerEdit.activeFocus, "banner Stop leaves timerEdit unfocused")
         clock.resetTimer()
 
-        // 4. UTF-16 surrogate-safe addAlarm + saveState (no URIError)
+        // 4. UTF-16 surrogate-safe addAlarm + unchanged alarms re-sync preserves alarmList model
         const emoji60 = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\uD83D\uDD25"
         clock.addAlarm(8, 30, emoji60, false)
         const savedAlarms = clock.collectAlarms()
         expect(savedAlarms.length === 1 && savedAlarms[0].label.length === 59, "addAlarm truncates safely without surrogate split")
+
+        const resetsBeforeSync = win.alarmModelResets
+        clock.loadJson(JSON.stringify({ rev: clock.localRev + 40, seedHue: 0.42, alarms: savedAlarms }))
+        expect(win.alarmModelResets === resetsBeforeSync, "unchanged alarms sync does not clear alarmsModel")
+
+        // 5. Corrupt / "null" / array JSON preserves state and logs only once per bad payload
+        clock.loadJson("null")
+        clock.loadJson("null")
+        clock.loadJson("{broken")
+        clock.loadJson("{broken")
+        clock.loadJson("[1,2]")
+        clock.loadJson("[1,2]")
+        expect(clock.timerTotalMs === 180000, "corrupt JSON preserves timerTotalMs")
+        expect(clock.collectAlarms().length === 1, "corrupt JSON preserves alarms")
 
         // 3b. ringPlayer error recovery falls back to fallbackRingSource
         win.waitingFallback = true
@@ -196,26 +244,126 @@ Window {
         clock.playRingSound()
     }
 }
-`
-    fs.writeFileSync(path.join(tmpDir, "Harness.qml"), harnessQml, "utf8")
+`)
 
-    const res = spawnSync(qmlBin, [path.join(tmpDir, "Harness.qml")], {
-        env: {
-            ...process.env,
-            HOME: tmpDir,
-            XDG_RUNTIME_DIR: tmpDir,
-            QT_QPA_PLATFORM: "offscreen",
-        },
-        encoding: "utf8",
-        timeout: 15000,
-    })
+    // Verify corrupt/"null" warnings only fired once per distinct invalid payload (not on repeated polls)
+    assert.equal(mainOutput.match(/invalid state\.json root object/g)?.length, 2, "expected 1 warning each for null and [1,2]")
+    assert.equal(mainOutput.match(/failed to parse state\.json/g)?.length, 1, "expected 1 warning for {broken")
 
-    const combined = (res.stdout || "") + "\n" + (res.stderr || "")
-    assert.equal(res.status, 0, `qml6 exited with ${res.status}:\n${combined}`)
-    assert.ok(combined.includes("TEST_PASS:all_qml_checks_passed"), `Missing pass marker:\n${combined}`)
-    for (const bad of ["TypeError", "ReferenceError", "URIError", "Binding loop", "QProcess: Destroyed"]) {
-        assert.ok(!combined.includes(bad), `Unexpected ${bad} in qml6 output:\n${combined}`)
+    // --- Suite B: Pre-load dirty edit (selectHue) must preserve disk alarms & timerTotalMs ---
+    const preloadHome = path.join(tmpDir, "home-preload")
+    const preloadStateDir = path.join(preloadHome, ".local", "share", "m3-expressive-clock")
+    fs.mkdirSync(preloadStateDir, { recursive: true })
+    const preloadStateFile = path.join(preloadStateDir, "state.json")
+    fs.writeFileSync(preloadStateFile, JSON.stringify({
+        rev: 100,
+        seedHue: 0.75,
+        timerTotalMs: 600000,
+        alarms: [
+            { alarmId: "keep-1", hour: 7, minute: 30, label: "Morning", active: true, oneShot: false },
+            { alarmId: "keep-2", hour: 9, minute: 0, label: "Standup", active: false, oneShot: false },
+        ],
+    }, null, 2), "utf8")
+
+    runHarness("suite-preload", preloadHome, `import QtQuick
+
+Item {
+    id: win
+    property bool actedBeforeLoad: false
+    property bool checked: false
+
+    ClockMain {
+        id: clock
+        Component.onCompleted: {
+            if (clock.loaded) {
+                console.log("TEST_FAIL:expected async load")
+                Qt.exit(2)
+            }
+            clock.selectHue(0.05)
+            win.actedBeforeLoad = true
+        }
     }
+
+    Timer {
+        interval: 40
+        running: true
+        repeat: true
+        onTriggered: {
+            if (!win.actedBeforeLoad || !clock.loaded || clock.saveInFlight || clock.watchInFlight) return
+            if (win.checked) return
+            win.checked = true
+            const alarms = clock.collectAlarms()
+            if (alarms.length !== 2 || alarms[0].alarmId !== "keep-1" || alarms[1].alarmId !== "keep-2") {
+                console.log("TEST_FAIL:preload wiped alarms count=" + alarms.length)
+                Qt.exit(2)
+            }
+            if (clock.timerTotalMs !== 600000) {
+                console.log("TEST_FAIL:preload wiped timerTotalMs=" + clock.timerTotalMs)
+                Qt.exit(2)
+            }
+            console.log("TEST_PASS:ok")
+            Qt.quit()
+        }
+    }
+
+    Timer {
+        interval: 5000
+        running: true
+        onTriggered: { console.log("TEST_FAIL:preload timeout"); Qt.exit(2) }
+    }
+}
+`)
+
+    const diskAfterPreload = JSON.parse(fs.readFileSync(preloadStateFile, "utf8"))
+    assert.ok(Math.abs(diskAfterPreload.seedHue - 0.05) < 1e-6, "pre-load selectHue persisted")
+    assert.equal(diskAfterPreload.timerTotalMs, 600000, "disk timerTotalMs preserved after pre-load selectHue")
+    assert.equal(diskAfterPreload.alarms.length, 2, "disk alarms preserved after pre-load selectHue")
+
+    // --- Suite C: Failed saveState() (os.replace target is a directory) unlocks saveInFlight, preserves lastSyncedJson, leaves no .tmp ---
+    const failHome = path.join(tmpDir, "home-savefail")
+    const failStateDir = path.join(failHome, ".local", "share", "m3-expressive-clock")
+    fs.mkdirSync(path.join(failStateDir, "state.json"), { recursive: true })
+
+    const failOutput = runHarness("suite-savefail", failHome, `import QtQuick
+
+Item {
+    id: win
+    property bool saveTriggered: false
+
+    ClockMain { id: clock }
+
+    Timer {
+        interval: 40
+        running: true
+        repeat: true
+        onTriggered: {
+            if (!clock.loaded) return
+            if (!win.saveTriggered) {
+                win.saveTriggered = true
+                clock.selectHue(0.15)
+                return
+            }
+            if (clock.saveInFlight) return
+            if (clock.lastSyncedJson !== "") {
+                console.log("TEST_FAIL:lastSyncedJson updated despite save failure")
+                Qt.exit(2)
+            }
+            console.log("TEST_PASS:ok")
+            Qt.quit()
+        }
+    }
+
+    Timer {
+        interval: 5000
+        running: true
+        onTriggered: { console.log("TEST_FAIL:savefail timeout"); Qt.exit(2) }
+    }
+}
+`)
+    assert.ok(failOutput.includes("M3 Expressive Clock save error:"), "save error logged")
+    const leftoverEntries = fs.readdirSync(failStateDir)
+    assert.deepEqual(leftoverEntries, ["state.json"], `unexpected leftover .tmp files: ${leftoverEntries.join(", ")}`)
+
     console.log("main.qml offscreen QML checks: all checks passed")
 } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
