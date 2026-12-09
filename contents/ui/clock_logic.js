@@ -138,20 +138,74 @@ function alarmTriggerKey(alarm, prevMs, nowMs, lastKey) {
     return ""
 }
 
+function stripUnpairedSurrogates(raw) {
+    if (typeof raw !== "string") return ""
+    var out = ""
+    for (var i = 0; i < raw.length; i++) {
+        var c = raw.charCodeAt(i)
+        if (c >= 0xD800 && c <= 0xDBFF) {
+            if (i + 1 < raw.length) {
+                var next = raw.charCodeAt(i + 1)
+                if (next >= 0xDC00 && next <= 0xDFFF) {
+                    out += raw.charAt(i) + raw.charAt(i + 1)
+                    i++
+                }
+            }
+        } else if (c < 0xDC00 || c > 0xDFFF) {
+            out += raw.charAt(i)
+        }
+    }
+    return out
+}
+
+function sanitizeLabel(raw, maxLen) {
+    var limit = (typeof maxLen === "number" && maxLen >= 0) ? Math.floor(maxLen) : 60
+    var clean = stripUnpairedSurrogates(raw)
+    if (clean.length <= limit) return clean
+    var end = limit
+    if (end > 0) {
+        var last = clean.charCodeAt(end - 1)
+        if (last >= 0xD800 && last <= 0xDBFF) {
+            end -= 1
+        }
+    }
+    return clean.slice(0, end)
+}
+
 function sanitizeAlarms(rawList) {
     if (!Array.isArray(rawList)) return []
-    var out = []
+    var valid = []
+    var claimed = {}
     for (var i = 0; i < rawList.length; i++) {
         var a = rawList[i]
         if (!a || typeof a.hour !== "number" || typeof a.minute !== "number") continue
         if (!isFinite(a.hour) || !isFinite(a.minute)) continue
+        var rawId = (typeof a.alarmId === "string") ? stripUnpairedSurrogates(a.alarmId) : ""
+        if (rawId.length > 0) claimed["k:" + rawId] = true
+        valid.push({ raw: a, rawId: rawId })
+    }
+    var out = []
+    var assigned = {}
+    var nextId = 0
+    for (var j = 0; j < valid.length; j++) {
+        var item = valid[j]
+        var src = item.raw
+        var id = item.rawId
+        if (!id.length || assigned["k:" + id]) {
+            while (assigned["k:a-" + nextId] || claimed["k:a-" + nextId]) {
+                nextId++
+            }
+            id = "a-" + nextId
+            nextId++
+        }
+        assigned["k:" + id] = true
         out.push({
-            alarmId: (typeof a.alarmId === "string" && a.alarmId.length > 0) ? a.alarmId : ("a-" + i),
-            hour: ((Math.floor(a.hour) % 24) + 24) % 24,
-            minute: ((Math.floor(a.minute) % 60) + 60) % 60,
-            label: typeof a.label === "string" ? a.label.slice(0, 60) : "",
-            active: Boolean(a.active !== undefined ? a.active : a.enabled),
-            oneShot: Boolean(a.oneShot)
+            alarmId: id,
+            hour: ((Math.floor(src.hour) % 24) + 24) % 24,
+            minute: ((Math.floor(src.minute) % 60) + 60) % 60,
+            label: sanitizeLabel(src.label),
+            active: Boolean(src.active !== undefined ? src.active : src.enabled),
+            oneShot: Boolean(src.oneShot)
         })
     }
     out.sort(function(x, y) { return (x.hour * 60 + x.minute) - (y.hour * 60 + y.minute) })

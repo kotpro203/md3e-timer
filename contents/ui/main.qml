@@ -33,6 +33,7 @@ PlasmoidItem {
     property double localRev: 0
     property string lastSyncedJson: ""
     property int execSeq: 0
+    property int alarmSeq: 0
     readonly property string instanceTag: Math.floor(Math.random() * 1000000).toString(36)
     readonly property string readCmd: "cat \"$HOME/.local/share/m3-expressive-clock/state.json\" 2>/dev/null || true #load-" + instanceTag
 
@@ -83,7 +84,8 @@ PlasmoidItem {
 
     // --- Encoding & safe subprocess helpers ---
     function toUtf8Base64(str) {
-        const utf8 = unescape(encodeURIComponent(str))
+        const clean = Logic.stripUnpairedSurrogates(String(str))
+        const utf8 = unescape(encodeURIComponent(clean))
         const bytes = new Uint8Array(utf8.length)
         for (let i = 0; i < utf8.length; i++) bytes[i] = utf8.charCodeAt(i)
         return Qt.btoa(bytes.buffer)
@@ -169,8 +171,9 @@ PlasmoidItem {
 
     // --- Alarm actions ---
     function addAlarm(hour, minute, rawLabel, isOneShot) {
-        const label = (rawLabel || "").trim().slice(0, 60)
-        const id = "a-" + Date.now() + "-" + Math.floor(Math.random() * 1000)
+        const label = Logic.sanitizeLabel(Logic.stripUnpairedSurrogates(typeof rawLabel === "string" ? rawLabel : "").trim())
+        root.alarmSeq += 1
+        const id = "a-" + Date.now() + "-" + root.instanceTag + "-" + root.alarmSeq
         const list = collectAlarms()
         list.push({ alarmId: id, hour: hour, minute: minute, label: label, active: true, oneShot: Boolean(isOneShot) })
         applyAlarms(Logic.sanitizeAlarms(list))

@@ -66,4 +66,31 @@ assert.equal(clean.length, 2)
 assert.equal(clean[0].hour, 7)
 assert.equal(clean[1].hour, 9)
 
+// UTF-16 surrogate safety in sanitizeLabel / sanitizeAlarms / stripUnpairedSurrogates
+const emojiCut = ctx.sanitizeAlarms([{ hour: 8, minute: 0, label: "x".repeat(59) + "🔥" }])
+assert.equal(emojiCut.length, 1)
+assert.equal(emojiCut[0].label, "x".repeat(59))
+assert.doesNotThrow(() => encodeURIComponent(emojiCut[0].label))
+assert.equal(ctx.sanitizeLabel("x".repeat(58) + "🔥" + "y"), "x".repeat(58) + "🔥")
+assert.equal(ctx.stripUnpairedSurrogates("a\uD83Db\uDD25c\uD83D\uD83D\uDD25"), "abc🔥")
+assert.doesNotThrow(() => encodeURIComponent(ctx.stripUnpairedSurrogates("\uD83D\uDD25\uD83D")))
+
+// Unique alarmId assignment when missing or duplicated
+const deduped = ctx.sanitizeAlarms([
+    { alarmId: "a-1", hour: 9, minute: 0, active: true },
+    { hour: 9, minute: 0, active: true },
+    { alarmId: "a-1", hour: 10, minute: 0, active: true }
+])
+assert.equal(deduped.length, 3)
+const ids = deduped.map(a => a.alarmId)
+assert.equal(new Set(ids).size, 3)
+assert.ok(ids.every(id => typeof id === "string" && id.length > 0))
+
+const reservedId = ctx.sanitizeAlarms([
+    { hour: 9, minute: 0, active: true },
+    { alarmId: "a-0", hour: 10, minute: 0, active: true }
+])
+assert.equal(new Set(reservedId.map(a => a.alarmId)).size, 2)
+assert.equal(reservedId[1].alarmId, "a-0")
+
 console.log("clock_logic.js: all checks passed")
