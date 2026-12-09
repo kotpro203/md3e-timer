@@ -93,4 +93,14 @@ const reservedId = ctx.sanitizeAlarms([
 assert.equal(new Set(reservedId.map(a => a.alarmId)).size, 2)
 assert.equal(reservedId[1].alarmId, "a-0")
 
+// DST fall-back: retain same-day trigger keys across repeated local hour, clear prior dates
+const keys = { a1: "2026-11-01 01:30", aOld: "2026-10-31 08:00" }
+ctx.pruneTriggeredKeys(keys, "2026-11-01 01:31")
+assert.equal(keys.a1, "2026-11-01 01:30")
+assert.equal("aOld" in keys, false)
+const repeatedHourDate = new Date(2026, 10, 1, 1, 30, 5)
+assert.equal(ctx.shouldTriggerAlarm({ alarmId: "a1", hour: 1, minute: 30, active: true }, repeatedHourDate, keys.a1), false)
+ctx.pruneTriggeredKeys(keys, "2026-11-02 00:00")
+assert.equal("a1" in keys, false)
+
 console.log("clock_logic.js: all checks passed")

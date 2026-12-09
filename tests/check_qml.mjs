@@ -227,6 +227,15 @@ Window {
         clock.loadJson(JSON.stringify({ rev: clock.localRev + 40, seedHue: 0.42, alarms: savedAlarms }))
         expect(win.alarmModelResets === resetsBeforeSync, "unchanged alarms sync does not clear alarmsModel")
 
+        // 4b. handleActivateKey ignores key auto-repeat
+        let repeatCalls = 0
+        const repEv = { key: Qt.Key_Space, isAutoRepeat: true, accepted: false }
+        clock.handleActivateKey(repEv, function() { repeatCalls += 1 })
+        expect(repEv.accepted && repeatCalls === 0, "handleActivateKey ignores auto-repeat")
+        const tapEv = { key: Qt.Key_Return, isAutoRepeat: false, accepted: false }
+        clock.handleActivateKey(tapEv, function() { repeatCalls += 1 })
+        expect(tapEv.accepted && repeatCalls === 1, "handleActivateKey activates on initial press")
+
         // 5. Corrupt / "null" / array JSON preserves state and logs only once per bad payload
         clock.loadJson("null")
         clock.loadJson("null")
@@ -370,6 +379,7 @@ Item {
 
     runHarness("suite-layout", layoutHome, `import QtQuick
 import QtQuick.Window
+import QtTest
 
 Window {
     id: win
@@ -386,6 +396,7 @@ Window {
     property var focusableNames: ({})
 
     M3Palette { id: pal }
+    TestEvent { id: testEv }
     ClockMain {
         id: clock
         anchors.fill: parent
@@ -522,6 +533,23 @@ Window {
                 win.settleTicks += 1
                 if (win.settleTicks < 2) return
                 scanA11y()
+                if (win.phase === 2) {
+                    const atfList = []
+                    collectNodes(rep, function(o) { return typeof o.syncFromText === "function" }, atfList)
+                    if (atfList.length !== 1) fail("alarmTimeField not found")
+                    const wheels = []
+                    collectNodes(atfList[0].parent, function(o) { return o.acceptedButtons === Qt.NoButton && o !== atfList[0] }, wheels)
+                    if (wheels.length !== 1) fail("alarmTimeField wheel MouseArea not found")
+                    const wa = wheels[0]
+                    const h0 = clock.newAlarmHour
+                    const m0 = clock.newAlarmMinute
+                    testEv.mouseWheel(wa, wa.width / 2, wa.height / 2, Qt.NoButton, Qt.NoModifier, 120, 0, 0)
+                    if (clock.newAlarmHour !== h0 || clock.newAlarmMinute !== m0) fail("horizontal wheel changed alarm time")
+                    testEv.mouseWheel(wa, wa.width / 2, wa.height / 2, Qt.NoButton, Qt.NoModifier, 0, 120, 0)
+                    if (clock.newAlarmMinute !== (m0 + 1) % 60) fail("vertical wheel did not increment alarm minute")
+                    clock.newAlarmHour = h0
+                    clock.newAlarmMinute = m0
+                }
                 if (win.phase < 3) {
                     clock.activeTab = win.phase
                     win.phase += 1

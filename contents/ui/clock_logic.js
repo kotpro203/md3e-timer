@@ -138,6 +138,16 @@ function alarmTriggerKey(alarm, prevMs, nowMs, lastKey) {
     return ""
 }
 
+function pruneTriggeredKeys(keys, curKey) {
+    if (!keys || typeof curKey !== "string" || curKey.length < 10) return
+    var curDate = curKey.slice(0, 10)
+    for (var k in keys) {
+        if (typeof keys[k] !== "string" || keys[k].slice(0, 10) !== curDate) {
+            delete keys[k]
+        }
+    }
+}
+
 function stripUnpairedSurrogates(raw) {
     if (typeof raw !== "string") return ""
     var out = ""

@@ -100,7 +100,7 @@ PlasmoidItem {
     function handleActivateKey(e, fn) {
         if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) {
             e.accepted = true
-            fn()
+            if (!e.isAutoRepeat) fn()
         }
     }
 
@@ -471,9 +471,7 @@ PlasmoidItem {
                     if (a.oneShot) removeIndices.push(i)
                 }
             }
-            for (let k in root.lastTriggeredKeys) {
-                if (root.lastTriggeredKeys[k] !== curKey) delete root.lastTriggeredKeys[k]
-            }
+            Logic.pruneTriggeredKeys(root.lastTriggeredKeys, curKey)
             if (removeIndices.length > 0) {
                 for (let j = removeIndices.length - 1; j >= 0; j--) {
                     alarmsModel.remove(removeIndices[j])
@@ -1349,6 +1347,10 @@ PlasmoidItem {
                                     anchors.fill: parent
                                     acceptedButtons: Qt.NoButton
                                     onWheel: function(w) {
+                                        if (w.angleDelta.y === 0) {
+                                            w.accepted = false
+                                            return
+                                        }
                                         if (alarmTimeField.activeFocus) alarmTimeField.syncFromText()
                                         const next = Logic.addMinutes(root.newAlarmHour, root.newAlarmMinute, w.angleDelta.y > 0 ? 1 : -1)
                                         root.newAlarmHour = next.hour
