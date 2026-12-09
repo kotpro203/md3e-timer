@@ -41,7 +41,7 @@ function runHarness(name, homeDir, harnessBody) {
     const combined = (res.stdout || "") + "\n" + (res.stderr || "")
     assert.equal(res.status, 0, `[${name}] qml6 exited with ${res.status}:\n${combined}`)
     assert.ok(combined.includes("TEST_PASS:ok"), `[${name}] missing pass marker:\n${combined}`)
-    for (const bad of ["TypeError", "ReferenceError", "URIError", "Binding loop", "QProcess: Destroyed"]) {
+    for (const bad of ["TypeError", "ReferenceError", "URIError", "Binding loop", "QProcess: Destroyed", "Accessible attached property"]) {
         assert.ok(!combined.includes(bad), `[${name}] unexpected ${bad} in output:\n${combined}`)
     }
     return combined
@@ -343,7 +343,7 @@ Item {
                 clock.selectHue(0.15)
                 return
             }
-            if (clock.saveInFlight) return
+            if (clock.saveInFlight || clock.watchInFlight) return
             if (clock.lastSyncedJson !== "") {
                 console.log("TEST_FAIL:lastSyncedJson updated despite save failure")
                 Qt.exit(2)
@@ -363,6 +363,217 @@ Item {
     assert.ok(failOutput.includes("M3 Expressive Clock save error:"), "save error logged")
     const leftoverEntries = fs.readdirSync(failStateDir)
     assert.deepEqual(leftoverEntries, ["state.json"], `unexpected leftover .tmp files: ${leftoverEntries.join(", ")}`)
+
+    // --- Suite D: Palette WCAG contrast, extreme size layout/clipping, keyboard focus & Accessible metadata ---
+    const layoutHome = path.join(tmpDir, "home-layout")
+    fs.mkdirSync(layoutHome, { recursive: true })
+
+    runHarness("suite-layout", layoutHome, `import QtQuick
+import QtQuick.Window
+
+Window {
+    id: win
+    width: 500
+    height: 500
+    visible: true
+
+    property var sizes: [[220, 240], [220, 500], [500, 240], [400, 500]]
+    property int stepIdx: -1
+    property int settleTicks: 0
+    property var rep: null
+    property int phase: 0
+    property var a11yNames: ({})
+    property var focusableNames: ({})
+
+    M3Palette { id: pal }
+    ClockMain {
+        id: clock
+        anchors.fill: parent
+    }
+
+    function collectNodes(rootObj, pred, out, seen) {
+        if (!rootObj) return
+        if (!seen) seen = []
+        if (seen.indexOf(rootObj) !== -1) return
+        seen.push(rootObj)
+        if (pred(rootObj)) out.push(rootObj)
+        const lists = [rootObj.children || [], rootObj.data || [], rootObj.resources || []]
+        for (let l = 0; l < lists.length; l++) {
+            const arr = lists[l]
+            for (let i = 0; i < arr.length; i++) {
+                collectNodes(arr[i], pred, out, seen)
+            }
+        }
+    }
+
+    function fail(msg) {
+        console.log("TEST_FAIL:" + msg)
+        Qt.exit(2)
+    }
+
+    function checkPalette() {
+        for (let d = 0; d < 2; d++) {
+            pal.isDark = (d === 1)
+            for (let i = 0; i < pal.swatches.length; i++) {
+                const sw = pal.swatches[i]
+                pal.seedHue = sw.hue
+                const pairs = [
+                    ["primary/primaryFg", pal.primary, pal.primaryFg],
+                    ["primary/surfaceContainerHigh", pal.primary, pal.surfaceContainerHigh],
+                    ["primaryContainer/primaryContainerFg", pal.primaryContainer, pal.primaryContainerFg],
+                    ["secondaryContainer/secondaryContainerFg", pal.secondaryContainer, pal.secondaryContainerFg],
+                    ["onSurface/surfaceContainerHigh", pal.onSurface, pal.surfaceContainerHigh],
+                    ["onSurfaceVariant/surfaceContainerHigh", pal.onSurfaceVariant, pal.surfaceContainerHigh]
+                ]
+                for (let p = 0; p < pairs.length; p++) {
+                    const cr = pal.contrastRatio(pairs[p][1], pairs[p][2])
+                    if (cr < 4.5) {
+                        fail((pal.isDark ? "DARK " : "LIGHT ") + sw.name + " " + pairs[p][0] + " contrast=" + cr.toFixed(2))
+                    }
+                }
+            }
+        }
+    }
+
+    function scanA11y() {
+        const nodes = []
+        collectNodes(rep, function(o) { return o.activeFocusOnTab !== undefined }, nodes)
+        for (let i = 0; i < nodes.length; i++) {
+            const n = nodes[i]
+            const aname = n.Accessible ? n.Accessible.name : ""
+            if (typeof aname === "string" && aname.length > 0) win.a11yNames[aname] = true
+            if (n.activeFocusOnTab === true && typeof aname === "string" && aname.length > 0) {
+                win.focusableNames[aname] = true
+            }
+        }
+    }
+
+    function verifyAccessibility() {
+        const expected = [
+            "Выбрать цвет", "Rose", "Таймер", "Будильник", "Секундомер",
+            "Отложить будильник на 5 минут", "Остановить сигнал", "Время таймера",
+            "Сброс таймера", "Добавить будильник", "Время нового будильника",
+            "Подпись будильника", "Старт секундомера", "Сброс секундомера"
+        ]
+        for (let k = 0; k < expected.length; k++) {
+            if (!win.a11yNames[expected[k]]) fail("missing Accessible.name: " + expected[k])
+            if (!win.focusableNames[expected[k]]) fail("missing activeFocusOnTab on: " + expected[k])
+        }
+        let hasAlarmSwitch = false
+        let hasAlarmDel = false
+        for (const nm in win.focusableNames) {
+            if (nm.indexOf("Будильник 08:15") === 0) hasAlarmSwitch = true
+            if (nm.indexOf("Удалить будильник 08:15") === 0) hasAlarmDel = true
+        }
+        if (!hasAlarmSwitch || !hasAlarmDel) fail("missing alarm switch/delete accessibility")
+        clock.stopRinging()
+        clock.paletteOpen = false
+        clock.activeTab = 0
+    }
+
+    function checkCurrentSize(w, h) {
+        if (Math.round(rep.width) !== w || Math.round(rep.height) !== h) {
+            fail("expected rep size " + w + "x" + h + ", got " + rep.width + "x" + rep.height)
+        }
+        const tabs = []
+        collectNodes(rep, function(o) {
+            return o.text === "Таймер" || o.text === "Будильник" || o.text === "Секундомер"
+        }, tabs)
+        let seenTabs = 0
+        for (let i = 0; i < tabs.length; i++) {
+            const t = tabs[i]
+            if (t.parent && t.parent.parent && t.elide !== undefined) {
+                seenTabs += 1
+                if (t.truncated) fail(w + "x" + h + " truncated tab: " + t.text + " w=" + t.width + " imp=" + t.implicitWidth)
+                if (t.implicitWidth > t.width + 0.5) fail(w + "x" + h + " overflow tab: " + t.text)
+            }
+        }
+        if (seenTabs < 3) fail(w + "x" + h + " did not find all 3 tab texts")
+
+        const edits = []
+        collectNodes(rep, function(o) { return typeof o.commitEdit === "function" }, edits)
+        if (edits.length !== 1) fail("timerEdit not found")
+        const te = edits[0]
+        if (te.text !== "23:59:59") fail("expected 23:59:59, got " + te.text)
+        if (te.contentWidth > te.width + 0.5) {
+            fail(w + "x" + h + " timerEdit clipped: contentWidth=" + te.contentWidth + " width=" + te.width + " px=" + te.font.pixelSize)
+        }
+    }
+
+    Timer {
+        interval: 60
+        running: true
+        repeat: true
+        onTriggered: {
+            if (!clock.loaded) return
+            if (win.phase === 0) {
+                checkPalette()
+                win.rep = clock.fullRepresentation.createObject(clock, { width: 400, height: 500 })
+                if (!win.rep) fail("rep failed")
+                clock.addAlarm(8, 15, "Test", false)
+                clock.paletteOpen = true
+                clock.alarmRinging = true
+                clock.activeTab = 0
+                win.phase = 1
+                win.settleTicks = 0
+                return
+            }
+            if (win.phase >= 1 && win.phase <= 3) {
+                win.settleTicks += 1
+                if (win.settleTicks < 2) return
+                scanA11y()
+                if (win.phase < 3) {
+                    clock.activeTab = win.phase
+                    win.phase += 1
+                    win.settleTicks = 0
+                    return
+                }
+                verifyAccessibility()
+                clock.paletteOpen = true
+                clock.timerRinging = true
+                clock.alarmRinging = true
+                clock.swRunning = true
+                clock.timerTotalMs = (23 * 3600 + 59 * 60 + 59) * 1000
+                clock.timerRemainingMs = clock.timerTotalMs
+                win.phase = 4
+                win.stepIdx = 0
+                win.settleTicks = 0
+                win.width = win.sizes[0][0]
+                win.height = win.sizes[0][1]
+                return
+            }
+            if (win.phase === 4) {
+                win.settleTicks += 1
+                if (win.settleTicks < 3) return
+                const sz = win.sizes[win.stepIdx]
+                checkCurrentSize(sz[0], sz[1])
+                win.stepIdx += 1
+                if (win.stepIdx >= win.sizes.length) {
+                    clock.stopRinging()
+                    clock.swRunning = false
+                    win.phase = 5
+                } else {
+                    win.settleTicks = 0
+                    win.width = win.sizes[win.stepIdx][0]
+                    win.height = win.sizes[win.stepIdx][1]
+                    return
+                }
+            }
+            if (win.phase === 5) {
+                if (clock.saveInFlight || clock.watchInFlight) return
+                console.log("TEST_PASS:ok")
+                Qt.quit()
+            }
+        }
+    }
+
+    Timer {
+        interval: 8000
+        running: true
+        onTriggered: fail("layout timeout")
+    }
+}
+`)
 
     console.log("main.qml offscreen QML checks: all checks passed")
 } finally {

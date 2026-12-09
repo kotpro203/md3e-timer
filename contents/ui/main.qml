@@ -97,6 +97,13 @@ PlasmoidItem {
         }
     }
 
+    function handleActivateKey(e, fn) {
+        if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) {
+            e.accepted = true
+            fn()
+        }
+    }
+
     // --- Encoding & safe subprocess helpers ---
     function toUtf8Base64(str) {
         const clean = Logic.stripUnpairedSurrogates(String(str))
@@ -548,7 +555,17 @@ PlasmoidItem {
                         Layout.preferredHeight: 38
                         radius: root.paletteOpen ? 12 : 19
                         color: root.paletteOpen ? m3.primaryContainer : m3.surfaceContainerHigh
+                        border.width: activeFocus ? 2 : 0
+                        border.color: m3.primary
                         scale: colorToggleMouse.pressed ? 0.90 : 1.0
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: "Выбрать цвет"
+                        Accessible.checkable: true
+                        Accessible.checked: root.paletteOpen
+                        Keys.onPressed: function(e) {
+                            root.handleActivateKey(e, function() { root.paletteOpen = !root.paletteOpen })
+                        }
 
                         Behavior on radius { NumberAnimation { duration: 300; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
                         Behavior on color { ColorAnimation { duration: 200 } }
@@ -610,6 +627,14 @@ PlasmoidItem {
                                     readonly property bool selected: Math.abs(m3.seedHue - modelData.hue) < 0.02
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
+                                    activeFocusOnTab: root.paletteOpen
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.name: modelData.name
+                                    Accessible.checkable: true
+                                    Accessible.checked: selected
+                                    Keys.onPressed: function(e) {
+                                        root.handleActivateKey(e, function() { root.selectHue(modelData.hue) })
+                                    }
 
                                     Rectangle {
                                         readonly property real sz: Math.max(12, Math.min(selected ? 26 : 20, parent.width - 2))
@@ -618,6 +643,8 @@ PlasmoidItem {
                                         height: sz
                                         radius: selected ? Math.round(sz * 0.34) : (sz / 2)
                                         color: modelData.preview
+                                        border.width: parent.activeFocus ? 2 : 0
+                                        border.color: m3.onSurface
                                         scale: swatchMouse.pressed ? 0.85 : 1.0
 
                                         Behavior on width { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
@@ -659,12 +686,13 @@ PlasmoidItem {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.margins: 3
-                        spacing: 3
+                        anchors.margins: surface.width < 260 ? 2 : 3
+                        spacing: surface.width < 260 ? 2 : 3
 
                         Repeater {
                             model: root.tabNames
                             delegate: Rectangle {
+                                id: tabBtn
                                 required property int index
                                 required property string modelData
                                 readonly property bool active: root.activeTab === index
@@ -674,44 +702,52 @@ PlasmoidItem {
 
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
+                                Layout.preferredWidth: tabTxt.implicitWidth + (hasActivity ? (tabDot.width + tabRow.spacing) : 0) + (surface.width < 260 ? 6 : 12)
                                 Layout.minimumWidth: 0
                                 radius: active ? 14 : 10
                                 color: active ? m3.primaryContainer : "transparent"
+                                border.width: activeFocus ? 2 : 0
+                                border.color: m3.primary
                                 scale: tabMouse.pressed ? 0.96 : 1.0
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.PageTab
+                                Accessible.name: modelData
+                                Accessible.checkable: true
+                                Accessible.checked: active
+                                Keys.onPressed: function(e) {
+                                    root.handleActivateKey(e, function() { root.activeTab = index })
+                                }
 
                                 Behavior on radius { NumberAnimation { duration: 240; easing.type: Easing.OutBack } }
                                 Behavior on color { ColorAnimation { duration: 180 } }
                                 Behavior on scale { NumberAnimation { duration: 120 } }
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 4
-                                    anchors.rightMargin: 4
-                                    spacing: 4
-
-                                    Item { Layout.fillWidth: true }
+                                Row {
+                                    id: tabRow
+                                    anchors.centerIn: parent
+                                    spacing: surface.width < 260 ? 2 : 4
 
                                     Rectangle {
-                                        visible: hasActivity
-                                        Layout.preferredWidth: 6
-                                        Layout.preferredHeight: 6
-                                        radius: 3
+                                        id: tabDot
+                                        visible: tabBtn.hasActivity
+                                        width: surface.width < 260 ? 5 : 6
+                                        height: width
+                                        radius: width / 2
                                         color: m3.primary
-                                        Layout.alignment: Qt.AlignVCenter
+                                        anchors.verticalCenter: parent.verticalCenter
                                     }
 
                                     Text {
-                                        text: modelData
-                                        color: active ? m3.primaryContainerFg : m3.onSurfaceVariant
-                                        font.pixelSize: surface.width < 290 ? 11 : 12
-                                        font.weight: active ? Font.DemiBold : Font.Medium
+                                        id: tabTxt
+                                        text: tabBtn.modelData
+                                        color: tabBtn.active ? m3.primaryContainerFg : m3.onSurfaceVariant
+                                        font.pixelSize: surface.width < 260 ? 10 : (surface.width < 290 ? 11 : 12)
+                                        font.weight: tabBtn.active ? Font.DemiBold : Font.Medium
                                         elide: Text.ElideRight
-                                        Layout.maximumWidth: parent.width - (hasActivity ? 14 : 4)
-                                        Layout.alignment: Qt.AlignVCenter
+                                        width: Math.min(implicitWidth, Math.max(0, tabBtn.width - (tabBtn.hasActivity ? (tabDot.width + tabRow.spacing) : 0) - 4))
+                                        anchors.verticalCenter: parent.verticalCenter
                                         Behavior on color { ColorAnimation { duration: 180 } }
                                     }
-
-                                    Item { Layout.fillWidth: true }
                                 }
 
                                 MouseArea {
@@ -756,6 +792,14 @@ PlasmoidItem {
                             Layout.preferredHeight: 30
                             radius: 15
                             color: m3.surfaceContainerHigh
+                            border.width: activeFocus ? 2 : 0
+                            border.color: m3.primary
+                            activeFocusOnTab: root.alarmRinging
+                            Accessible.role: Accessible.Button
+                            Accessible.name: "Отложить будильник на 5 минут"
+                            Keys.onPressed: function(e) {
+                                root.handleActivateKey(e, function() { root.snoozeAlarm() })
+                            }
 
                             Text {
                                 id: snoozeTxt
@@ -778,6 +822,14 @@ PlasmoidItem {
                             Layout.preferredHeight: 30
                             radius: 15
                             color: m3.primary
+                            border.width: activeFocus ? 2 : 0
+                            border.color: m3.onSurface
+                            activeFocusOnTab: root.isRinging
+                            Accessible.role: Accessible.Button
+                            Accessible.name: "Остановить сигнал"
+                            Keys.onPressed: function(e) {
+                                root.handleActivateKey(e, function() { root.stopRinging() })
+                            }
 
                             Text {
                                 id: stopTxt
@@ -810,7 +862,7 @@ PlasmoidItem {
                         Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            Layout.minimumHeight: 76
+                            Layout.minimumHeight: 104
 
                             readonly property real ringSize: Math.max(64, Math.min(width - 4, height - 2, 184))
                             readonly property real progress: root.timerRinging ? 1.0
@@ -894,9 +946,11 @@ PlasmoidItem {
                                     color: root.timerRinging ? m3.primary : m3.onSurface
                                     selectionColor: m3.primaryContainer
                                     selectedTextColor: m3.primaryContainerFg
-                                    font.pixelSize: Math.max(14, Math.round(timerRing.width * (text.length > 5 ? 0.15 : 0.21)))
+                                    font.pixelSize: Math.max(11, Math.round(timerRing.width * (text.length > 8 ? 0.11 : (text.length > 5 ? 0.145 : 0.21))))
                                     font.weight: Font.Bold
                                     font.letterSpacing: -0.5
+                                    Accessible.role: Accessible.EditableText
+                                    Accessible.name: "Время таймера"
 
                                     Behavior on color { ColorAnimation { duration: 180 } }
 
@@ -980,8 +1034,21 @@ PlasmoidItem {
                                 Layout.preferredHeight: surface.btnH
                                 radius: (root.timerRunning || timerPlayMouse.pressed) ? 14 : (surface.btnH / 2)
                                 color: root.timerRunning ? m3.primaryContainer : m3.primary
+                                border.width: activeFocus ? 2 : 0
+                                border.color: m3.onSurface
                                 opacity: (!root.timerRunning && root.timerTotalMs <= 0 && !root.timerRinging) ? 0.45 : 1.0
                                 scale: timerPlayMouse.pressed ? 0.96 : 1.0
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: root.timerRinging ? "Остановить" : (root.timerRunning ? "Пауза" : "Старт")
+                                function trigger() {
+                                    if (timerEdit.activeFocus) {
+                                        timerEdit.commitEdit()
+                                        timerEdit.focus = false
+                                    }
+                                    root.toggleTimer()
+                                }
+                                Keys.onPressed: function(e) { root.handleActivateKey(e, trigger) }
 
                                 Behavior on radius { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
                                 Behavior on color { ColorAnimation { duration: 180 } }
@@ -999,13 +1066,7 @@ PlasmoidItem {
                                     id: timerPlayMouse
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (timerEdit.activeFocus) {
-                                            timerEdit.commitEdit()
-                                            timerEdit.focus = false
-                                        }
-                                        root.toggleTimer()
-                                    }
+                                    onClicked: parent.trigger()
                                 }
                             }
 
@@ -1014,7 +1075,17 @@ PlasmoidItem {
                                 Layout.preferredHeight: surface.btnH
                                 radius: timerResetMouse.pressed ? 12 : (surface.btnH / 2)
                                 color: m3.surfaceContainerHigh
+                                border.width: activeFocus ? 2 : 0
+                                border.color: m3.primary
                                 scale: timerResetMouse.pressed ? 0.94 : 1.0
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: "Сброс таймера"
+                                function trigger() {
+                                    timerEdit.cancelEdit()
+                                    root.resetTimer()
+                                }
+                                Keys.onPressed: function(e) { root.handleActivateKey(e, trigger) }
 
                                 Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
                                 Behavior on color { ColorAnimation { duration: 180 } }
@@ -1032,10 +1103,7 @@ PlasmoidItem {
                                     id: timerResetMouse
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        timerEdit.cancelEdit()
-                                        root.resetTimer()
-                                    }
+                                    onClicked: parent.trigger()
                                 }
                             }
                         }
@@ -1133,9 +1201,17 @@ PlasmoidItem {
                                         Layout.preferredHeight: 26
                                         radius: 13
                                         color: alarmCard.active ? m3.primary : m3.surfaceContainerHighest
-                                        border.width: alarmCard.active ? 0 : 1.5
-                                        border.color: m3.outline
+                                        border.width: activeFocus ? 2 : (alarmCard.active ? 0 : 1.5)
+                                        border.color: activeFocus ? (alarmCard.active ? m3.onSurface : m3.primary) : m3.outline
                                         Layout.alignment: Qt.AlignVCenter
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.CheckBox
+                                        Accessible.name: "Будильник " + Logic.formatHM(alarmCard.hour, alarmCard.minute) + (alarmCard.label.length ? " " + alarmCard.label : "")
+                                        Accessible.checkable: true
+                                        Accessible.checked: alarmCard.active
+                                        Keys.onPressed: function(e) {
+                                            root.handleActivateKey(e, function() { root.toggleAlarm(alarmCard.index) })
+                                        }
 
                                         Behavior on color { ColorAnimation { duration: 180 } }
 
@@ -1165,8 +1241,16 @@ PlasmoidItem {
                                         Layout.preferredHeight: 28
                                         radius: 14
                                         color: delAlarmMouse.containsMouse ? m3.surfaceContainerHighest : "transparent"
-                                        opacity: delAlarmMouse.containsMouse ? 1.0 : 0.45
+                                        border.width: activeFocus ? 2 : 0
+                                        border.color: m3.primary
+                                        opacity: (delAlarmMouse.containsMouse || activeFocus) ? 1.0 : 0.45
                                         Layout.alignment: Qt.AlignVCenter
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: "Удалить будильник " + Logic.formatHM(alarmCard.hour, alarmCard.minute)
+                                        Keys.onPressed: function(e) {
+                                            root.handleActivateKey(e, function() { root.removeAlarm(alarmCard.index) })
+                                        }
 
                                         Text {
                                             anchors.centerIn: parent
@@ -1213,7 +1297,10 @@ PlasmoidItem {
                                     font.pixelSize: surface.width < 270 ? 14 : 15
                                     font.weight: Font.Bold
                                     maximumLength: 8
+                                    activeFocusOnTab: true
                                     selectByMouse: true
+                                    Accessible.role: Accessible.EditableText
+                                    Accessible.name: "Время нового будильника"
 
                                     function bindTime() {
                                         text = Qt.binding(function() { return Logic.formatHM(root.newAlarmHour, root.newAlarmMinute) })
@@ -1292,6 +1379,7 @@ PlasmoidItem {
                                     background: Item {}
                                     verticalAlignment: TextInput.AlignVCenter
                                     selectByMouse: true
+                                    Accessible.name: "Подпись будильника"
                                     onVisibleChanged: if (!visible && activeFocus) focus = false
                                     onAccepted: {
                                         if (alarmTimeField.syncFromText()) {
@@ -1307,7 +1395,19 @@ PlasmoidItem {
                                 Layout.preferredHeight: surface.btnH
                                 radius: addAlarmMouse.pressed ? 10 : 16
                                 color: m3.primary
+                                border.width: activeFocus ? 2 : 0
+                                border.color: m3.onSurface
                                 scale: addAlarmMouse.pressed ? 0.92 : 1.0
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: "Добавить будильник"
+                                function trigger() {
+                                    if (alarmTimeField.syncFromText()) {
+                                        root.addAlarm(root.newAlarmHour, root.newAlarmMinute, alarmLabelField.text)
+                                        alarmLabelField.text = ""
+                                    }
+                                }
+                                Keys.onPressed: function(e) { root.handleActivateKey(e, trigger) }
 
                                 Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack; easing.overshoot: 1.2 } }
                                 Behavior on color { ColorAnimation { duration: 200 } }
@@ -1325,12 +1425,7 @@ PlasmoidItem {
                                     id: addAlarmMouse
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (alarmTimeField.syncFromText()) {
-                                            root.addAlarm(root.newAlarmHour, root.newAlarmMinute, alarmLabelField.text)
-                                            alarmLabelField.text = ""
-                                        }
-                                    }
+                                    onClicked: parent.trigger()
                                 }
                             }
                         }
@@ -1444,7 +1539,15 @@ PlasmoidItem {
                                 Layout.preferredHeight: surface.btnH
                                 radius: (root.swRunning || swPlayMouse.pressed) ? 14 : (surface.btnH / 2)
                                 color: root.swRunning ? m3.primaryContainer : m3.primary
+                                border.width: activeFocus ? 2 : 0
+                                border.color: m3.onSurface
                                 scale: swPlayMouse.pressed ? 0.96 : 1.0
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: root.swRunning ? "Пауза секундомера" : "Старт секундомера"
+                                Keys.onPressed: function(e) {
+                                    root.handleActivateKey(e, function() { root.toggleStopwatch() })
+                                }
 
                                 Behavior on radius { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
                                 Behavior on color { ColorAnimation { duration: 180 } }
@@ -1471,8 +1574,18 @@ PlasmoidItem {
                                 Layout.preferredHeight: surface.btnH
                                 radius: swSecMouse.pressed ? 12 : (surface.btnH / 2)
                                 color: m3.surfaceContainerHigh
+                                border.width: activeFocus ? 2 : 0
+                                border.color: m3.primary
                                 opacity: (!root.swRunning && root.swElapsedMs === 0) ? 0.45 : 1.0
                                 scale: swSecMouse.pressed ? 0.94 : 1.0
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: root.swRunning ? "Круг" : "Сброс секундомера"
+                                function trigger() {
+                                    if (root.swRunning) root.lapStopwatch()
+                                    else root.resetStopwatch()
+                                }
+                                Keys.onPressed: function(e) { root.handleActivateKey(e, trigger) }
 
                                 Behavior on radius { NumberAnimation { duration: 220; easing.type: Easing.OutBack } }
                                 Behavior on color { ColorAnimation { duration: 180 } }
@@ -1490,10 +1603,7 @@ PlasmoidItem {
                                     id: swSecMouse
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (root.swRunning) root.lapStopwatch()
-                                        else root.resetStopwatch()
-                                    }
+                                    onClicked: parent.trigger()
                                 }
                             }
                         }
