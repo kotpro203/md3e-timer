@@ -621,15 +621,23 @@ PlasmoidItem {
                             Repeater {
                                 model: m3.swatches
                                 delegate: Item {
+                                    id: swatchItem
                                     required property var modelData
                                     readonly property bool selected: Math.abs(m3.seedHue - modelData.hue) < 0.02
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
-                                    activeFocusOnTab: root.paletteOpen
+                                    activeFocusOnTab: activeFocus || root.paletteOpen
                                     Accessible.role: Accessible.RadioButton
                                     Accessible.name: modelData.name
                                     Accessible.checkable: true
                                     Accessible.checked: selected
+                                    onVisibleChanged: if (!visible && focus) focus = false
+                                    Connections {
+                                        target: root
+                                        function onPaletteOpenChanged() {
+                                            if (!root.paletteOpen && swatchItem.focus) swatchItem.focus = false
+                                        }
+                                    }
                                     Keys.onPressed: function(e) {
                                         root.handleActivateKey(e, function() { root.selectHue(modelData.hue) })
                                     }
@@ -785,6 +793,7 @@ PlasmoidItem {
                         }
 
                         Rectangle {
+                            id: snoozeBtn
                             visible: root.alarmRinging
                             Layout.preferredWidth: snoozeTxt.implicitWidth + 16
                             Layout.preferredHeight: 30
@@ -792,11 +801,15 @@ PlasmoidItem {
                             color: m3.surfaceContainerHigh
                             border.width: activeFocus ? 2 : 0
                             border.color: m3.primary
-                            activeFocusOnTab: root.alarmRinging
+                            activeFocusOnTab: activeFocus || root.alarmRinging
                             Accessible.role: Accessible.Button
                             Accessible.name: "Отложить будильник на 5 минут"
+                            onVisibleChanged: if (!visible && focus) focus = false
                             Keys.onPressed: function(e) {
-                                root.handleActivateKey(e, function() { root.snoozeAlarm() })
+                                root.handleActivateKey(e, function() {
+                                    snoozeBtn.focus = false
+                                    root.snoozeAlarm()
+                                })
                             }
 
                             Text {
@@ -816,17 +829,22 @@ PlasmoidItem {
                         }
 
                         Rectangle {
+                            id: stopBtn
                             Layout.preferredWidth: stopTxt.implicitWidth + 20
                             Layout.preferredHeight: 30
                             radius: 15
                             color: m3.primary
                             border.width: activeFocus ? 2 : 0
                             border.color: m3.onSurface
-                            activeFocusOnTab: root.isRinging
+                            activeFocusOnTab: activeFocus || root.isRinging
                             Accessible.role: Accessible.Button
                             Accessible.name: "Остановить сигнал"
+                            onVisibleChanged: if (!visible && focus) focus = false
                             Keys.onPressed: function(e) {
-                                root.handleActivateKey(e, function() { root.stopRinging() })
+                                root.handleActivateKey(e, function() {
+                                    stopBtn.focus = false
+                                    root.stopRinging()
+                                })
                             }
 
                             Text {
@@ -937,7 +955,7 @@ PlasmoidItem {
                                     horizontalAlignment: TextInput.AlignHCenter
                                     readOnly: root.timerRunning || root.timerRinging
                                     enabled: !readOnly
-                                    activeFocusOnTab: !readOnly
+                                    activeFocusOnTab: activeFocus || !readOnly
                                     selectByMouse: !readOnly
                                     cursorVisible: activeFocus && !readOnly
                                     text: Logic.formatTimer(root.timerRemainingMs)
@@ -990,8 +1008,11 @@ PlasmoidItem {
                                         }
                                         if (activeFocus) {
                                             dirty = false
+                                            selectAll()
                                             // Defer selectAll so mousePressEvent doesn't clear the selection.
-                                            Qt.callLater(function() { if (timerEdit.activeFocus && !timerEdit.readOnly) timerEdit.selectAll() })
+                                            Qt.callLater(function() {
+                                                if (timerEdit.activeFocus && !timerEdit.readOnly && !timerEdit.dirty) timerEdit.selectAll()
+                                            })
                                         } else {
                                             commitEdit()
                                         }
@@ -1285,6 +1306,7 @@ PlasmoidItem {
 
                                 TextInput {
                                     id: alarmTimeField
+                                    property bool edited: false
                                     anchors.fill: parent
                                     horizontalAlignment: TextInput.AlignHCenter
                                     verticalAlignment: TextInput.AlignVCenter
@@ -1301,6 +1323,7 @@ PlasmoidItem {
                                     Accessible.name: "Время нового будильника"
 
                                     function bindTime() {
+                                        edited = false
                                         text = Qt.binding(function() { return Logic.formatHM(root.newAlarmHour, root.newAlarmMinute) })
                                     }
 
@@ -1314,9 +1337,15 @@ PlasmoidItem {
                                         return parsed !== null
                                     }
 
+                                    onTextEdited: edited = true
+
                                     onActiveFocusChanged: {
                                         if (activeFocus) {
-                                            Qt.callLater(function() { if (alarmTimeField.activeFocus) alarmTimeField.selectAll() })
+                                            edited = false
+                                            selectAll()
+                                            Qt.callLater(function() {
+                                                if (alarmTimeField.activeFocus && !alarmTimeField.edited) alarmTimeField.selectAll()
+                                            })
                                         } else {
                                             syncFromText()
                                         }

@@ -41,7 +41,7 @@ function runHarness(name, homeDir, harnessBody) {
     const combined = (res.stdout || "") + "\n" + (res.stderr || "")
     assert.equal(res.status, 0, `[${name}] qml6 exited with ${res.status}:\n${combined}`)
     assert.ok(combined.includes("TEST_PASS:ok"), `[${name}] missing pass marker:\n${combined}`)
-    for (const bad of ["TypeError", "ReferenceError", "URIError", "Binding loop", "QProcess: Destroyed", "Accessible attached property"]) {
+    for (const bad of ["TypeError", "ReferenceError", "URIError", "Binding loop", "QProcess: Destroyed", "Accessible attached property", "Cannot set activeFocusOnTab"]) {
         assert.ok(!combined.includes(bad), `[${name}] unexpected ${bad} in output:\n${combined}`)
     }
     return combined
@@ -477,7 +477,19 @@ Window {
             if (nm.indexOf("Удалить будильник 08:15") === 0) hasAlarmDel = true
         }
         if (!hasAlarmSwitch || !hasAlarmDel) fail("missing alarm switch/delete accessibility")
-        clock.stopRinging()
+
+        // Space on focused banner Stop clears focus cleanly without activeFocusOnTab warning
+        const stopNodes = []
+        collectNodes(rep, function(o) { return o.activeFocusOnTab !== undefined && o.Accessible && o.Accessible.name === "Остановить сигнал" }, stopNodes)
+        if (stopNodes.length !== 1) fail("stopBtn not found")
+        const sb = stopNodes[0]
+        sb.forceActiveFocus()
+        if (!sb.activeFocus) fail("stopBtn did not accept focus")
+        testEv.keyClick(Qt.Key_Space, Qt.NoModifier, 0)
+        if (clock.isRinging || sb.activeFocus || sb.focus || win.activeFocusItem === sb) {
+            fail("stopBtn Space left ringing or stranded focus")
+        }
+
         clock.paletteOpen = false
         clock.activeTab = 0
     }
@@ -533,10 +545,33 @@ Window {
                 win.settleTicks += 1
                 if (win.settleTicks < 2) return
                 scanA11y()
+                if (win.phase === 1) {
+                    const teList = []
+                    collectNodes(rep, function(o) { return typeof o.commitEdit === "function" }, teList)
+                    if (teList.length !== 1) fail("timerEdit not found in phase 1")
+                    const te = teList[0]
+                    testEv.mouseClick(te, te.width / 2, te.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_1, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_Colon, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_3, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_0, Qt.NoModifier, 0)
+                    if (te.text !== "1:30") fail("timerEdit fast typing clobbered: " + te.text)
+                    te.cancelEdit()
+                }
                 if (win.phase === 2) {
                     const atfList = []
                     collectNodes(rep, function(o) { return typeof o.syncFromText === "function" }, atfList)
                     if (atfList.length !== 1) fail("alarmTimeField not found")
+                    const atf = atfList[0]
+                    testEv.mouseClick(atf, atf.width / 2, atf.height / 2, Qt.LeftButton, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_0, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_7, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_Colon, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_4, Qt.NoModifier, 0)
+                    testEv.keyClick(Qt.Key_5, Qt.NoModifier, 0)
+                    if (atf.text !== "07:45") fail("alarmTimeField fast typing clobbered: " + atf.text)
+                    atf.bindTime()
+                    atf.focus = false
                     const wheels = []
                     collectNodes(atfList[0].parent, function(o) { return o.acceptedButtons === Qt.NoButton && o !== atfList[0] }, wheels)
                     if (wheels.length !== 1) fail("alarmTimeField wheel MouseArea not found")
