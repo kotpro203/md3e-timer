@@ -206,6 +206,18 @@ Window {
         clock.loadJson(JSON.stringify({ rev: clock.localRev + 20, timerTotalMs: 60000 }))
         expect(clock.timerTotalMs === 180000, "running loadJson preserves timerTotalMs")
 
+        // Backward clock jump must not inflate timerRemainingMs or stall stopwatch
+        clock.timerEndMs = Date.now() + 750000
+        expect(clock.sampleTimerRemaining() === 150000, "backward jump clamps timerRemainingMs")
+        expect(clock.timerEndMs <= Date.now() + 150050, "backward jump re-anchors timerEndMs")
+
+        clock.toggleStopwatch()
+        clock.swElapsedMs = 12000
+        clock.swStartMs = Date.now() + 600000
+        expect(clock.sampleStopwatchElapsed() === 12000, "backward jump preserves swElapsedMs")
+        expect(clock.swStartMs <= Date.now() - 11950, "backward jump re-anchors swStartMs")
+        clock.resetStopwatch()
+
         clock.toggleTimer()
         expect(!clock.timerRunning && clock.timerRemainingMs < clock.timerTotalMs, "timer paused mid-countdown")
         clock.loadJson(JSON.stringify({ rev: clock.localRev + 30, timerTotalMs: 60000 }))
@@ -442,6 +454,15 @@ Window {
         Qt.exit(2)
     }
 
+    function blendOver(fg, bg, alpha) {
+        return Qt.rgba(
+            fg.r * alpha + bg.r * (1 - alpha),
+            fg.g * alpha + bg.g * (1 - alpha),
+            fg.b * alpha + bg.b * (1 - alpha),
+            1.0
+        )
+    }
+
     function checkPalette() {
         for (let d = 0; d < 2; d++) {
             pal.isDark = (d === 1)
@@ -454,12 +475,27 @@ Window {
                     ["primaryContainer/primaryContainerFg", pal.primaryContainer, pal.primaryContainerFg],
                     ["secondaryContainer/secondaryContainerFg", pal.secondaryContainer, pal.secondaryContainerFg],
                     ["onSurface/surfaceContainerHigh", pal.onSurface, pal.surfaceContainerHigh],
-                    ["onSurfaceVariant/surfaceContainerHigh", pal.onSurfaceVariant, pal.surfaceContainerHigh]
+                    ["onSurface/surfaceContainer", pal.onSurface, pal.surfaceContainer],
+                    ["onSurface/surfaceContainerLow", pal.onSurface, pal.surfaceContainerLow],
+                    ["onSurfaceVariant/surfaceContainerHigh", pal.onSurfaceVariant, pal.surfaceContainerHigh],
+                    ["onSurfaceVariant/surfaceContainer", pal.onSurfaceVariant, pal.surfaceContainer],
+                    ["onSurfaceVariant/surfaceContainerLow", pal.onSurfaceVariant, pal.surfaceContainerLow]
                 ]
                 for (let p = 0; p < pairs.length; p++) {
                     const cr = pal.contrastRatio(pairs[p][1], pairs[p][2])
                     if (cr < 4.5) {
                         fail((pal.isDark ? "DARK " : "LIGHT ") + sw.name + " " + pairs[p][0] + " contrast=" + cr.toFixed(2))
+                    }
+                }
+                const uiPairs = [
+                    ["outline/surfaceContainerHighest", pal.outline, pal.surfaceContainerHighest],
+                    ["delIcon85/surfaceContainerHigh", blendOver(pal.onSurfaceVariant, pal.surfaceContainerHigh, 0.85), pal.surfaceContainerHigh],
+                    ["delIcon85/surfaceContainerLow", blendOver(pal.onSurfaceVariant, pal.surfaceContainerLow, 0.85), pal.surfaceContainerLow]
+                ]
+                for (let u = 0; u < uiPairs.length; u++) {
+                    const ucr = pal.contrastRatio(uiPairs[u][1], uiPairs[u][2])
+                    if (ucr < 3.0) {
+                        fail((pal.isDark ? "DARK " : "LIGHT ") + sw.name + " " + uiPairs[u][0] + " contrast=" + ucr.toFixed(2))
                     }
                 }
             }

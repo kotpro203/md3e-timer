@@ -97,7 +97,7 @@ QtObject {
 
     readonly property color outline: isDark
         ? Qt.hsla(seedHue, 0.14, 0.56, 1.0)
-        : Qt.hsla(seedHue, 0.14, 0.48, 1.0)
+        : Qt.hsla(seedHue, 0.14, 0.43, 1.0)
 
     readonly property color outlineVariant: isDark
         ? Qt.hsla(seedHue, 0.14, 0.28, 1.0)

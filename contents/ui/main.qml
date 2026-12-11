@@ -180,6 +180,16 @@ PlasmoidItem {
         saveState()
     }
 
+    function sampleTimerRemaining() {
+        const nowMs = Date.now()
+        let rem = root.timerEndMs - nowMs
+        if (rem > root.timerRemainingMs) {
+            rem = root.timerRemainingMs
+            root.timerEndMs = nowMs + rem
+        }
+        return Math.max(0, rem)
+    }
+
     function toggleTimer() {
         if (root.timerRinging) {
             stopTimerRinging()
@@ -187,7 +197,7 @@ PlasmoidItem {
             return
         }
         if (root.timerRunning) {
-            root.timerRemainingMs = Math.max(0, root.timerEndMs - Date.now())
+            root.timerRemainingMs = sampleTimerRemaining()
             root.timerRunning = false
         } else {
             if (root.timerRemainingMs <= 0) {
@@ -257,9 +267,19 @@ PlasmoidItem {
     }
 
     // --- Stopwatch actions ---
+    function sampleStopwatchElapsed() {
+        const nowMs = Date.now()
+        const delta = nowMs - root.swStartMs
+        if (delta < root.swElapsedMs) {
+            root.swStartMs = nowMs - root.swElapsedMs
+            return root.swElapsedMs
+        }
+        return delta
+    }
+
     function toggleStopwatch() {
         if (root.swRunning) {
-            root.swElapsedMs = Math.max(root.swElapsedMs, Date.now() - root.swStartMs)
+            root.swElapsedMs = sampleStopwatchElapsed()
             root.swRunning = false
         } else {
             root.swStartMs = Date.now() - root.swElapsedMs
@@ -269,7 +289,7 @@ PlasmoidItem {
 
     function lapStopwatch() {
         if (!root.swRunning) return
-        const total = Math.max(root.swElapsedMs, Date.now() - root.swStartMs)
+        const total = sampleStopwatchElapsed()
         root.swElapsedMs = total
         const delta = Math.max(0, total - root.swLastLapTotalMs)
         root.swLastLapTotalMs = total
@@ -431,7 +451,7 @@ PlasmoidItem {
         running: root.timerRunning
         repeat: true
         onTriggered: {
-            const rem = root.timerEndMs - Date.now()
+            const rem = root.sampleTimerRemaining()
             if (rem <= 0) {
                 root.timerRemainingMs = 0
                 root.timerRunning = false
@@ -449,7 +469,7 @@ PlasmoidItem {
         interval: 33
         running: root.swRunning
         repeat: true
-        onTriggered: root.swElapsedMs = Math.max(root.swElapsedMs, Date.now() - root.swStartMs)
+        onTriggered: root.swElapsedMs = root.sampleStopwatchElapsed()
     }
 
     // Alarm checker + cross-instance state sync (1s)
@@ -1043,7 +1063,6 @@ PlasmoidItem {
                                     text: root.timerRinging ? "Готово"
                                         : (root.timerRunning ? "Идёт отсчёт" : (timerEdit.activeFocus ? "Enter — ок" : "Клик для ввода"))
                                     color: m3.onSurfaceVariant
-                                    opacity: (root.timerRunning || root.timerRinging || timerEdit.activeFocus) ? 1.0 : 0.6
                                     font.pixelSize: 10
                                     font.weight: Font.Medium
                                 }
@@ -1206,7 +1225,6 @@ PlasmoidItem {
                                         Text {
                                             text: Logic.formatHM(alarmCard.hour, alarmCard.minute)
                                             color: alarmCard.active ? m3.onSurface : m3.onSurfaceVariant
-                                            opacity: alarmCard.active ? 1.0 : 0.65
                                             font.pixelSize: 19
                                             font.weight: Font.Bold
                                         }
@@ -1269,7 +1287,7 @@ PlasmoidItem {
                                         color: delAlarmMouse.containsMouse ? m3.surfaceContainerHighest : "transparent"
                                         border.width: activeFocus ? 2 : 0
                                         border.color: m3.primary
-                                        opacity: (delAlarmMouse.containsMouse || activeFocus) ? 1.0 : 0.45
+                                        opacity: (delAlarmMouse.containsMouse || activeFocus) ? 1.0 : 0.85
                                         Layout.alignment: Qt.AlignVCenter
                                         activeFocusOnTab: true
                                         Accessible.role: Accessible.Button
