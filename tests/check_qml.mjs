@@ -18,8 +18,10 @@ function runHarness(name, homeDir, harnessBody) {
     const mainSrc = fs.readFileSync(path.join(uiDir, "main.qml"), "utf8")
     const adaptedMain = mainSrc
         .replace(/^import org\.kde\.plasma\.plasmoid\s*\n/m, "")
-        .replace(/^PlasmoidItem\s*\{/m, "Item {\n    property Component fullRepresentation\n    property var preferredRepresentation")
+        .replace(/^PlasmoidItem\s*\{/m, "Item {\n    property int testFormFactor: PlasmaCore.Types.Planar\n    property Component fullRepresentation\n    property var preferredRepresentation\n    property real switchWidth\n    property real switchHeight")
         .replace(/^\s*Plasmoid\.backgroundHints:.*$/m, "")
+        .replace(/^\s*Plasmoid\.status:/m, "    property int plasmoidStatus:")
+        .replace(/Plasmoid\.formFactor/g, "root.testFormFactor")
 
     fs.writeFileSync(path.join(qmlDir, "ClockMain.qml"), adaptedMain, "utf8")
     fs.symlinkSync(path.join(uiDir, "M3Palette.qml"), path.join(qmlDir, "M3Palette.qml"))
@@ -54,7 +56,9 @@ try {
 
     const mainOutput = runHarness("suite-main", mainHome, `import QtQuick
 import QtQuick.Window
+import QtQuick.Layouts
 import QtMultimedia
+import org.kde.plasma.core as PlasmaCore
 
 Window {
     id: win
@@ -133,6 +137,22 @@ Window {
     function runChecks() {
         const rep = clock.fullRepresentation.createObject(clock, { width: 340, height: 440 })
         expect(rep !== null, "fullRepresentation created")
+
+        // Plasma 6 panel/popup sizing & representation checks
+        expect(clock.switchWidth === 220 && clock.switchHeight === 240, "switchWidth/switchHeight set")
+        expect(clock.preferredRepresentation === clock.fullRepresentation, "Planar prefers fullRepresentation")
+        clock.testFormFactor = PlasmaCore.Types.Horizontal
+        expect(clock.preferredRepresentation === null, "Horizontal panel collapses to compact representation")
+        clock.testFormFactor = PlasmaCore.Types.Planar
+        expect(rep.Layout.minimumWidth === 220 && rep.Layout.minimumHeight === 240, "fullRepresentation Layout.minimum* set")
+        expect(rep.Layout.preferredWidth === 340 && rep.Layout.preferredHeight === 440, "fullRepresentation Layout.preferred* set")
+        expect(clock.plasmoidStatus === PlasmaCore.Types.PassiveStatus, "idle status is PassiveStatus")
+        clock.swRunning = true
+        expect(clock.plasmoidStatus === PlasmaCore.Types.ActiveStatus, "running status is ActiveStatus")
+        clock.swRunning = false
+        clock.timerRinging = true
+        expect(clock.plasmoidStatus === PlasmaCore.Types.RequiresAttentionStatus, "ringing status is RequiresAttentionStatus")
+        clock.timerRinging = false
 
         const player = findChild(clock, function(o) { return typeof o.play === "function" && o.source !== undefined })
         expect(player !== null, "ringPlayer found")

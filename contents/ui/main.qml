@@ -12,7 +12,10 @@ PlasmoidItem {
     id: root
 
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
-    preferredRepresentation: fullRepresentation
+    Plasmoid.status: root.isRinging ? PlasmaCore.Types.RequiresAttentionStatus : ((root.timerRunning || root.swRunning) ? PlasmaCore.Types.ActiveStatus : PlasmaCore.Types.PassiveStatus)
+    preferredRepresentation: Plasmoid.formFactor === PlasmaCore.Types.Planar ? fullRepresentation : null
+    switchWidth: 220
+    switchHeight: 240
 
     Layout.minimumWidth: 220
     Layout.minimumHeight: 240
@@ -491,6 +494,10 @@ PlasmoidItem {
 
     fullRepresentation: Item {
         anchors.fill: parent
+        Layout.minimumWidth: 220
+        Layout.minimumHeight: 240
+        Layout.preferredWidth: 340
+        Layout.preferredHeight: 440
         implicitWidth: 340
         implicitHeight: 440
 
