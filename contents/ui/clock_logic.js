@@ -146,7 +146,12 @@ function alarmTriggerKey(alarm, prevMs, nowMs, lastKey) {
     if (!isFinite(prevMs) || prevMs <= 0 || nowMs - prevMs <= 60000) return ""
     var occ = new Date(nowMs)
     occ.setHours(alarm.hour, alarm.minute, 0, 0)
-    if (occ.getTime() > nowMs) occ.setDate(occ.getDate() - 1)
+    if (occ.getTime() > nowMs) {
+        // Recreate yesterday's wall time rather than shifting today's possibly
+        // DST-normalized hour to a day with a different offset.
+        occ = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1,
+            alarm.hour, alarm.minute, 0, 0)
+    }
     if (occ.getTime() > prevMs && occ.getTime() <= nowMs) {
         var occKey = minuteKey(occ)
         if (lastKey !== occKey) return occKey

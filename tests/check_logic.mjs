@@ -57,6 +57,21 @@ assert.equal(missedKey, "2026-12-06 08:30")
 assert.equal(ctx.alarmTriggerKey(alarm, beforeSleep, afterWake, missedKey), "")
 assert.equal(ctx.alarmTriggerKey({ alarmId: "a2", hour: 8, minute: 20, active: true }, beforeSleep, afterWake, undefined), "")
 
+// Before the spring-forward gap, yesterday's occurrence still uses the configured local hour.
+const savedTZ = process.env.TZ
+try {
+    process.env.TZ = "America/New_York"
+    const wake = new Date(2026, 2, 8, 1, 0).getTime()
+    const overnightAlarm = { hour: 2, minute: 30, active: true }
+    const beforeOccurrence = new Date(2026, 2, 7, 2, 15).getTime()
+    const afterOccurrence = new Date(2026, 2, 7, 2, 45).getTime()
+    assert.equal(ctx.alarmTriggerKey(overnightAlarm, beforeOccurrence, wake), "2026-03-07 02:30")
+    assert.equal(ctx.alarmTriggerKey(overnightAlarm, afterOccurrence, wake), "")
+} finally {
+    if (savedTZ === undefined) delete process.env.TZ
+    else process.env.TZ = savedTZ
+}
+
 const clean = ctx.sanitizeAlarms([
     { hour: 9, minute: 0, label: "Work", active: true },
     { hour: 7, minute: 15, label: "Wake", active: false },
