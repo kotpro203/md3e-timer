@@ -224,6 +224,14 @@ Window {
         expect(clock.timerTotalMs === 180000, "paused loadJson preserves timerTotalMs")
         clock.resetTimer()
 
+        // A Pause click after the deadline but before the timer tick must not swallow completion.
+        clock.toggleTimer()
+        clock.timerEndMs = Date.now() - 1
+        clock.toggleTimer()
+        expect(!clock.timerRunning && clock.timerRinging && clock.timerRemainingMs === 0,
+            "pausing an expired timer enters the ringing state")
+        clock.stopRinging()
+
         // 3a. timerEdit must not accept/retain focus while readOnly is true
         timerEdit.forceActiveFocus()
         expect(timerEdit.activeFocus, "idle timerEdit accepts focus")

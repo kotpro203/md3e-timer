@@ -190,6 +190,14 @@ PlasmoidItem {
         return Math.max(0, rem)
     }
 
+    function finishTimer() {
+        root.timerRemainingMs = 0
+        root.timerRunning = false
+        root.timerRinging = true
+        sendNotification("Таймер", "Время вышло")
+        playRingSound()
+    }
+
     function toggleTimer() {
         if (root.timerRinging) {
             stopTimerRinging()
@@ -197,8 +205,13 @@ PlasmoidItem {
             return
         }
         if (root.timerRunning) {
-            root.timerRemainingMs = sampleTimerRemaining()
-            root.timerRunning = false
+            const remaining = sampleTimerRemaining()
+            if (remaining <= 0) {
+                finishTimer()
+            } else {
+                root.timerRemainingMs = remaining
+                root.timerRunning = false
+            }
         } else {
             if (root.timerRemainingMs <= 0) {
                 if (root.timerTotalMs <= 0) return
@@ -453,11 +466,7 @@ PlasmoidItem {
         onTriggered: {
             const rem = root.sampleTimerRemaining()
             if (rem <= 0) {
-                root.timerRemainingMs = 0
-                root.timerRunning = false
-                root.timerRinging = true
-                root.sendNotification("Таймер", "Время вышло")
-                root.playRingSound()
+                root.finishTimer()
             } else {
                 root.timerRemainingMs = rem
             }
