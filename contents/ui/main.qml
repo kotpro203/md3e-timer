@@ -43,7 +43,15 @@ PlasmoidItem {
     property int execSeq: 0
     property int alarmSeq: 0
     readonly property string instanceTag: Math.floor(Math.random() * 1000000).toString(36)
-    readonly property string readCmd: "cat \"$HOME/.local/share/m3-expressive-clock/state.json\" 2>/dev/null || true #load-" + instanceTag
+    property bool readFailed: false
+    // Keep the 1 Hz poll lightweight. Confirm ENOENT separately from failed reads.
+    readonly property string readCmd: "f=\"$HOME/.local/share/m3-expressive-clock/state.json\"; "
+        + "if [ -f \"$f\" ]; then cat \"$f\"; "
+        + "elif [ -e \"$f\" ] || [ -L \"$f\" ]; then exit 1; "
+        + "else python3 -c \"import os,sys\n"
+        + "try: os.stat(sys.argv[1])\n"
+        + "except FileNotFoundError: sys.exit(4)\n"
+        + "sys.exit(1)\" \"$f\"; fi #load-" + instanceTag
 
     // Timer state
     property double timerTotalMs: 5 * 60 * 1000
@@ -358,21 +366,19 @@ PlasmoidItem {
     }
 
     function loadJson(raw, preLoadAlarms) {
-        if (raw === root.lastSyncedJson || raw === root.lastBadJson) return
-        if (!raw || !raw.length) {
-            root.lastBadJson = ""
-            return
-        }
+        if (!raw || raw === root.lastBadJson) return false
+        if (raw === root.lastSyncedJson) return true
         try {
             const parsed = JSON.parse(raw)
-            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+                    || ("alarms" in parsed && !Array.isArray(parsed.alarms))) {
                 root.lastBadJson = raw
                 console.warn("M3 Expressive Clock: invalid state.json root object")
                 return
             }
             root.lastBadJson = ""
             const rev = (typeof parsed.rev === "number" && isFinite(parsed.rev)) ? parsed.rev : 0
-            if (rev < root.localRev) return
+            if (rev < root.localRev) return true
             if (rev > root.localRev) root.localRev = rev
             root.lastSyncedJson = raw
             if (!root.dirtyHue && typeof parsed.seedHue === "number" && isFinite(parsed.seedHue)) {
@@ -394,6 +400,7 @@ PlasmoidItem {
             } else if (diskAlarms !== null) {
                 applyAlarms(diskAlarms)
             }
+            return true
         } catch (e) {
             root.lastBadJson = raw
             console.warn("M3 Expressive Clock: failed to parse state.json:", e)
@@ -418,7 +425,14 @@ PlasmoidItem {
             if (root.saveInFlight || root.saveQueued) return
             const preLoadAlarms = root.dirtyAlarms ? root.collectAlarms() : []
             const hadPreLoadDirty = root.dirtyBeforeLoad || root.dirtyHue || root.dirtyTimerTotal || root.dirtyAlarms
-            root.loadJson((data["stdout"] || "").trim(), preLoadAlarms)
+            const status = Number(data["exit code"] ?? 0)
+            const missing = status === 4
+            if (!missing && (status !== 0 || !root.loadJson((data["stdout"] || "").trim(), preLoadAlarms))) {
+                if (!root.readFailed) console.warn("M3 Expressive Clock: cannot load state, retrying")
+                root.readFailed = true
+                return
+            }
+            root.readFailed = false
             root.loaded = true
             root.dirtyBeforeLoad = false
             root.dirtyHue = false
@@ -517,7 +531,7 @@ PlasmoidItem {
                 root.sendNotification("Будильник", summary)
                 root.playRingSound()
             }
-            if (root.loaded) root.pollState()
+            root.pollState()
         }
     }
 

@@ -368,7 +368,7 @@ Item {
     assert.equal(diskAfterPreload.timerTotalMs, 600000, "disk timerTotalMs preserved after pre-load selectHue")
     assert.equal(diskAfterPreload.alarms.length, 2, "disk alarms preserved after pre-load selectHue")
 
-    // --- Suite C: Failed saveState() (os.replace target is a directory) unlocks saveInFlight, preserves lastSyncedJson, leaves no .tmp ---
+    // --- Suite C: A failed initial read keeps pending changes in memory ---
     const failHome = path.join(tmpDir, "home-savefail")
     const failStateDir = path.join(failHome, ".local", "share", "m3-expressive-clock")
     fs.mkdirSync(path.join(failStateDir, "state.json"), { recursive: true })
@@ -386,14 +386,14 @@ Item {
         running: true
         repeat: true
         onTriggered: {
-            if (!clock.loaded) return
+            if (!clock.readFailed) return
             if (!win.saveTriggered) {
                 win.saveTriggered = true
                 clock.selectHue(0.15)
                 return
             }
             if (clock.saveInFlight || clock.watchInFlight) return
-            if (clock.lastSyncedJson !== "") {
+            if (clock.loaded || !clock.dirtyBeforeLoad || clock.lastSyncedJson !== "") {
                 console.log("TEST_FAIL:lastSyncedJson updated despite save failure")
                 Qt.exit(2)
             }
@@ -409,7 +409,7 @@ Item {
     }
 }
 `)
-    assert.ok(failOutput.includes("M3 Expressive Clock save error:"), "save error logged")
+    assert.ok(failOutput.includes("cannot load state"), "read failure logged")
     const leftoverEntries = fs.readdirSync(failStateDir)
     assert.deepEqual(leftoverEntries, ["state.json"], `unexpected leftover .tmp files: ${leftoverEntries.join(", ")}`)
 
