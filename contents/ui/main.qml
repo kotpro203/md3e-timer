@@ -1213,7 +1213,7 @@ PlasmoidItem {
                                 horizontalAlignment: Text.AlignHCenter
                             }
 
-                            delegate: Rectangle {
+                            delegate: SegmentCard {
                                 id: alarmCard
                                 required property int index
                                 required property int hour
@@ -1230,15 +1230,11 @@ PlasmoidItem {
                                 height: 56
                                 color: active ? m3.surfaceContainerHigh : m3.surfaceContainerLow
 
-                                topLeftRadius: targetTopRadius
-                                topRightRadius: targetTopRadius
-                                bottomLeftRadius: targetBottomRadius
-                                bottomRightRadius: targetBottomRadius
+                                topRadius: targetTopRadius
+                                bottomRadius: targetBottomRadius
 
-                                Behavior on topLeftRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
-                                Behavior on topRightRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
-                                Behavior on bottomLeftRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
-                                Behavior on bottomRightRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
+                                Behavior on topRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
+                                Behavior on bottomRadius { NumberAnimation { duration: 280; easing.type: Easing.OutBack; easing.overshoot: 0.9 } }
                                 Behavior on color { ColorAnimation { duration: 200 } }
 
                                 RowLayout {
@@ -1567,7 +1563,7 @@ PlasmoidItem {
                                 horizontalAlignment: Text.AlignHCenter
                             }
 
-                            delegate: Rectangle {
+                            delegate: SegmentCard {
                                 required property int index
                                 required property int lapNum
                                 required property double lapMs
@@ -1579,10 +1575,8 @@ PlasmoidItem {
                                 width: lapsList.width
                                 height: 40
                                 color: m3.surfaceContainerHigh
-                                topLeftRadius: isFirst ? 18 : 4
-                                topRightRadius: isFirst ? 18 : 4
-                                bottomLeftRadius: isLast ? 18 : 4
-                                bottomRightRadius: isLast ? 18 : 4
+                                topRadius: isFirst ? 18 : 4
+                                bottomRadius: isLast ? 18 : 4
 
                                 RowLayout {
                                     anchors.fill: parent

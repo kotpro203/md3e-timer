@@ -25,6 +25,7 @@ function runHarness(name, homeDir, harnessBody) {
 
     fs.writeFileSync(path.join(qmlDir, "ClockMain.qml"), adaptedMain, "utf8")
     fs.symlinkSync(path.join(uiDir, "M3Palette.qml"), path.join(qmlDir, "M3Palette.qml"))
+    fs.symlinkSync(path.join(uiDir, "SegmentCard.qml"), path.join(qmlDir, "SegmentCard.qml"))
     fs.symlinkSync(path.join(uiDir, "clock_logic.js"), path.join(qmlDir, "clock_logic.js"))
     const harnessPath = path.join(qmlDir, "Harness.qml")
     fs.writeFileSync(harnessPath, harnessBody, "utf8")

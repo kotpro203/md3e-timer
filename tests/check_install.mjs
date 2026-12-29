@@ -25,6 +25,7 @@ try {
         "LICENSE",
         "contents/ui/main.qml",
         "contents/ui/M3Palette.qml",
+        "contents/ui/SegmentCard.qml",
         "contents/ui/clock_logic.js",
     ]) {
         assert.ok(fs.existsSync(path.join(installedDir, rel)), `missing installed runtime file: ${rel}`)
