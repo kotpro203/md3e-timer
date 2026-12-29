@@ -23,6 +23,8 @@ plasmawindowed m3expressiveclock
 ## Проверка
 ```bash
 node tests/check_logic.mjs
+node tests/check_storage.mjs
+node tests/check_timer_sync.mjs
 node tests/check_qml.mjs
 node tests/check_install.mjs
 /usr/lib/qt6/bin/qmllint -I /usr/lib/qt6/qml --unqualified disable contents/ui/M3Palette.qml contents/ui/main.qml

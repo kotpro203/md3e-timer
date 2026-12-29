@@ -54,6 +54,8 @@ PlasmoidItem {
         + "sys.exit(1)\" \"$f\"; fi #load-" + instanceTag
 
     // Timer state
+    // The shared preset may change while this instance has its own running/paused session.
+    property double timerPresetMs: 5 * 60 * 1000
     property double timerTotalMs: 5 * 60 * 1000
     property double timerRemainingMs: 5 * 60 * 1000
     property double timerEndMs: 0
@@ -157,6 +159,7 @@ PlasmoidItem {
         const wasTimer = root.timerRinging
         root.timerRinging = false
         if (wasTimer && !root.timerRunning && root.timerRemainingMs <= 0) {
+            root.timerTotalMs = root.timerPresetMs
             root.timerRemainingMs = root.timerTotalMs
         }
         if (!root.isRinging) stopRingSound()
@@ -182,6 +185,7 @@ PlasmoidItem {
         if (!isFinite(ms) || ms <= 0) return
         root.timerRunning = false
         if (root.timerRinging) stopTimerRinging()
+        root.timerPresetMs = ms
         root.timerTotalMs = ms
         root.timerRemainingMs = ms
         if (!root.loaded) root.dirtyTimerTotal = true
@@ -222,7 +226,8 @@ PlasmoidItem {
             }
         } else {
             if (root.timerRemainingMs <= 0) {
-                if (root.timerTotalMs <= 0) return
+                if (root.timerPresetMs <= 0) return
+                root.timerTotalMs = root.timerPresetMs
                 root.timerRemainingMs = root.timerTotalMs
             }
             root.timerEndMs = Date.now() + root.timerRemainingMs
@@ -233,6 +238,7 @@ PlasmoidItem {
     function resetTimer() {
         root.timerRunning = false
         if (root.timerRinging) stopTimerRinging()
+        root.timerTotalMs = root.timerPresetMs
         root.timerRemainingMs = root.timerTotalMs
     }
 
@@ -344,7 +350,7 @@ PlasmoidItem {
         const payload = JSON.stringify({
             rev: root.localRev,
             seedHue: m3.seedHue,
-            timerTotalMs: root.timerTotalMs,
+            timerTotalMs: root.timerPresetMs,
             alarms: collectAlarms()
         }, null, 2)
         const b64 = toUtf8Base64(payload)
@@ -387,6 +393,7 @@ PlasmoidItem {
             if (!root.dirtyTimerTotal && typeof parsed.timerTotalMs === "number" && isFinite(parsed.timerTotalMs) && parsed.timerTotalMs > 0) {
                 const nextTotal = Logic.adjustDuration(0, parsed.timerTotalMs)
                 const isIdle = !root.timerRunning && !root.timerRinging && root.timerRemainingMs === root.timerTotalMs
+                root.timerPresetMs = nextTotal
                 if (isIdle && nextTotal !== root.timerTotalMs) {
                     root.timerTotalMs = nextTotal
                     root.timerRemainingMs = nextTotal

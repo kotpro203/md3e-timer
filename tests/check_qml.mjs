@@ -223,6 +223,7 @@ Window {
         clock.loadJson(JSON.stringify({ rev: clock.localRev + 30, timerTotalMs: 60000 }))
         expect(clock.timerTotalMs === 180000, "paused loadJson preserves timerTotalMs")
         clock.resetTimer()
+        expect(clock.timerTotalMs === 60000 && clock.timerRemainingMs === 60000, "reset applies the latest shared preset")
 
         // A Pause click after the deadline but before the timer tick must not swallow completion.
         clock.toggleTimer()
@@ -239,7 +240,7 @@ Window {
         timerEdit.dirty = true
         clock.toggleTimer()
         expect(timerEdit.readOnly && !timerEdit.enabled && !timerEdit.activeFocusOnTab, "running timer disables timerEdit focus")
-        expect(!timerEdit.dirty && timerEdit.text === "03:00", "starting timer restores dirty timerEdit binding")
+        expect(!timerEdit.dirty && timerEdit.text === "01:00", "starting timer restores dirty timerEdit binding")
         expect(!timerEdit.activeFocus && !timerEdit.focus, "running timer clears activeFocus and focus")
         timerEdit.forceActiveFocus()
         expect(!timerEdit.activeFocus, "running timerEdit rejects forceActiveFocus")
@@ -283,7 +284,7 @@ Window {
         clock.loadJson("{broken")
         clock.loadJson("[1,2]")
         clock.loadJson("[1,2]")
-        expect(clock.timerTotalMs === 180000, "corrupt JSON preserves timerTotalMs")
+        expect(clock.timerTotalMs === 60000, "corrupt JSON preserves timerTotalMs")
         expect(clock.collectAlarms().length === 1, "corrupt JSON preserves alarms")
 
         // 3b. ringPlayer error recovery falls back to fallbackRingSource
